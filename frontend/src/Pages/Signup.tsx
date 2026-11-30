@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useGoogleLogin } from "@react-oauth/google";
 import { apiFetch } from "../lib/api";
+import { saveAuthSession } from "../lib/auth";
 import {
   AlertCircle,
   Eye,
@@ -391,6 +392,10 @@ const Signup = () => {
 
       console.log("Signup successful:", data.user);
 
+      if (data.token && data.user) {
+        saveAuthSession(data.token, data.user);
+      }
+
       // Navigate immediately to Dashboard
       navigate("/dashboard", {
         state: {
@@ -439,6 +444,9 @@ const Signup = () => {
       setShowGoogleSetupModal(false);
 
       if (!data.isNewUser && data.user) {
+        if (data.token) {
+          saveAuthSession(data.token, data.user);
+        }
         // User already has an account, redirect to dashboard
         navigate("/dashboard", {
           state: {

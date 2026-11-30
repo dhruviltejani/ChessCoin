@@ -1,9 +1,10 @@
 import React, { useState } from "react";
-import { Bot, Check, Shuffle, Swords, Users, X } from "lucide-react";
+import { Bot, Check, Swords, Users, X } from "lucide-react";
 import { CHESS_BOTS, type ChessBot } from "../../data/chessBots";
 import BotAvatar from "./BotAvatar";
+import ColorSelector, { type ColorChoice } from "./ColorSelector";
 
-export type ColorPreference = "w" | "b" | "random";
+export type ColorPreference = ColorChoice;
 
 interface BotSelectorModalProps {
   isOpen: boolean;
@@ -44,11 +45,11 @@ export const BotSelectorModal: React.FC<BotSelectorModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl rounded-3xl bg-[#0c101a] border border-zinc-800/90 shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl rounded-2xl bg-[#12141a] border border-white/[0.08] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-800/80 bg-[#090d16]">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.06] bg-[#0e1015]">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
               <Bot className="w-5 h-5" />
@@ -86,13 +87,13 @@ export const BotSelectorModal: React.FC<BotSelectorModalProps> = ({
                   onClick={() => setSelectedBotId(bot.id)}
                   className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer relative ${
                     isSelected
-                      ? "bg-[#131a2b] border-cyan-400/70 shadow-lg shadow-cyan-500/10"
-                      : `bg-[#101522]/80 ${bot.borderClass}`
+                      ? "bg-gradient-to-b from-[#11242b] via-[#131820] to-[#12141a] border-[#00bcd4]/45 shadow-[0_0_24px_-8px_rgba(0,188,212,0.28)]"
+                      : "bg-[#161920] border-white/[0.06] hover:border-white/[0.14] hover:bg-[#191d26]"
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-3 min-w-0">
-                      <BotAvatar bot={bot} size="md" />
+                      <BotAvatar bot={bot} size="md" isActive={isSelected} showEmblem={false} />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-sm font-bold text-white truncate">
@@ -116,7 +117,7 @@ export const BotSelectorModal: React.FC<BotSelectorModalProps> = ({
                     </div>
 
                     {isSelected && (
-                      <span className="w-5 h-5 rounded-full bg-cyan-400 text-zinc-950 flex items-center justify-center shrink-0">
+                      <span className="w-5 h-5 rounded-full bg-[#00bcd4] text-zinc-950 flex items-center justify-center shrink-0">
                         <Check className="w-3 h-3 stroke-[3]" />
                       </span>
                     )}
@@ -131,7 +132,7 @@ export const BotSelectorModal: React.FC<BotSelectorModalProps> = ({
           </div>
 
           {/* Color Selector */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#090d16] border border-zinc-800/80">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#161920] border border-white/[0.06]">
             <div>
               <span className="text-xs font-bold text-white block">Play As</span>
               <span className="text-[11px] text-zinc-400">
@@ -139,51 +140,17 @@ export const BotSelectorModal: React.FC<BotSelectorModalProps> = ({
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setColorPref("w")}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-1.5 ${
-                  colorPref === "w"
-                    ? "bg-white text-zinc-950 border-white shadow"
-                    : "bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-zinc-500"
-                }`}
-              >
-                <span className="w-2.5 h-2.5 rounded-full bg-white border border-zinc-400" />
-                White
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setColorPref("random")}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-1.5 ${
-                  colorPref === "random"
-                    ? "bg-cyan-500/20 text-cyan-300 border-cyan-400 shadow"
-                    : "bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-zinc-500"
-                }`}
-              >
-                <Shuffle className="w-3 h-3" />
-                Random
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setColorPref("b")}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-1.5 ${
-                  colorPref === "b"
-                    ? "bg-zinc-800 text-white border-zinc-400 shadow"
-                    : "bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-zinc-500"
-                }`}
-              >
-                <span className="w-2.5 h-2.5 rounded-full bg-zinc-950 border border-zinc-400" />
-                Black
-              </button>
-            </div>
+            <ColorSelector
+              value={colorPref}
+              onChange={setColorPref}
+              buttonRadiusClass="rounded-lg"
+              className="p-1 rounded-xl bg-[#0e1015] border border-white/[0.06] self-start sm:self-auto"
+            />
           </div>
         </div>
 
         {/* Footer Actions */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 px-5 py-4 border-t border-zinc-800/80 bg-[#090d16]">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 px-5 py-4 border-t border-white/[0.06] bg-[#0e1015]">
           <button
             type="button"
             onClick={() => {

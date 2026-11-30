@@ -8,10 +8,13 @@ import {
   forgotPassword,
   verifyResetToken,
   resetPassword,
+  getCurrentUser,
 } from "../controllers/authController.js";
+import { requireAuth } from "../middleware/authMiddleware.js";
 
 const router = Router();
 
+router.get("/me", requireAuth, getCurrentUser);
 router.get("/check-handle", checkHandleAvailability);
 router.get("/check-email", checkEmailAvailability);
 router.post("/register", registerUser);
