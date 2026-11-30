@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowRight,
@@ -11,6 +11,7 @@ import {
   Eye,
   Flame,
   Hourglass,
+  Loader2,
   Menu,
   RotateCcw,
   Swords,
@@ -22,6 +23,14 @@ import {
 import Sidebar from "../components/Sidebar/Sidebar";
 import BotAvatar from "../components/chess/BotAvatar";
 import { CHESS_BOTS } from "../data/chessBots";
+import { getAuthToken, getStoredUser } from "../lib/auth";
+import {
+  downloadHistoryPgn,
+  fetchGameHistory,
+  type GameHistoryItem,
+  type TimeClass,
+} from "../lib/gamesApi";
+import { fetchMyRatings, type PlayerRatingsMap } from "../lib/pvpApi";
 
 // --- SUB-COMPONENTS FOR DASHBOARD ---
 
@@ -196,6 +205,10 @@ export const Dashboard = () => {
       navigate("/bots", { state: location.state });
       return;
     }
+    if (target === "explorer") {
+      navigate("/explorer", { state: location.state });
+      return;
+    }
     if (target === "home") {
       navigate("/dashboard", { state: location.state });
       return;
@@ -205,17 +218,137 @@ export const Dashboard = () => {
     }
   };
 
+  const storedUser = getStoredUser();
   const displayName =
-    state?.user?.displayName || state?.displayName || "Dhruvil";
+    state?.user?.displayName || state?.displayName || storedUser?.displayName || "Dhruvil";
   const rawHandle =
-    state?.user?.handle || state?.registeredHandle || "dhruvil";
+    state?.user?.handle || state?.registeredHandle || storedUser?.handle || "dhruvil";
   const handle = rawHandle.startsWith("@") ? rawHandle : `@${rawHandle}`;
-  const avatarUrl = state?.user?.avatarUrl;
+  const avatarUrl = state?.user?.avatarUrl || storedUser?.avatarUrl;
 
   const user = {
     name: displayName,
     handle,
     avatarUrl,
+  };
+
+  // Real Game History state (cursor pagination + timeClass & monthly archive filters)
+  const [historyItems, setHistoryItems] = useState<GameHistoryItem[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [availableMonths, setAvailableMonths] = useState<string[]>([]);
+  const [selectedMonth, setSelectedMonth] = useState<string>("");
+  const [selectedTimeClass, setSelectedTimeClass] = useState<TimeClass | "">("");
+  const [loadedFilterKey, setLoadedFilterKey] = useState<string | null>(null);
+  const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
+  const [isExportingPgn, setIsExportingPgn] = useState<boolean>(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [ratings, setRatings] = useState<PlayerRatingsMap | null>(null);
+  const isAuthenticated = Boolean(getAuthToken());
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let cancelled = false;
+    fetchMyRatings()
+      .then((r) => {
+        if (!cancelled) setRatings(r);
+      })
+      .catch(() => {
+        // Keep defaults if offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
+  const historyFilterKey = `${selectedMonth}|${selectedTimeClass}`;
+  const isLoadingHistory = isAuthenticated && loadedFilterKey !== historyFilterKey;
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    let cancelled = false;
+
+    fetchGameHistory({
+      limit: 10,
+      month: selectedMonth || undefined,
+      timeClass: selectedTimeClass || undefined,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setHistoryError(null);
+        setHistoryItems(res.items);
+        setNextCursor(res.nextCursor);
+        setNowMs(Date.now());
+        if (res.availableMonths.length > 0) {
+          setAvailableMonths(res.availableMonths);
+        }
+        setLoadedFilterKey(historyFilterKey);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setHistoryError(err instanceof Error ? err.message : "Failed to load game history");
+          setLoadedFilterKey(historyFilterKey);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, selectedMonth, selectedTimeClass, historyFilterKey]);
+
+  const handleLoadMoreHistory = async () => {
+    if (!nextCursor || isLoadingMore) return;
+    setIsLoadingMore(true);
+    try {
+      const res = await fetchGameHistory({
+        limit: 10,
+        cursor: nextCursor,
+        month: selectedMonth || undefined,
+        timeClass: selectedTimeClass || undefined,
+      });
+      setHistoryItems((prev) => [...prev, ...res.items]);
+      setNextCursor(res.nextCursor);
+      setNowMs(Date.now());
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "Failed to load more games");
+    } finally {
+      setIsLoadingMore(false);
+    }
+  };
+
+  const handleExportHistoryPgn = async () => {
+    if (!isAuthenticated || isExportingPgn) return;
+    setIsExportingPgn(true);
+    try {
+      await downloadHistoryPgn({
+        month: selectedMonth || undefined,
+        timeClass: selectedTimeClass || undefined,
+      });
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "Failed to export PGN");
+    } finally {
+      setIsExportingPgn(false);
+    }
+  };
+
+  const formatTimeControlLabel = (tc: string): string => {
+    const [baseRaw, incRaw] = tc.split("+");
+    const baseSec = Number(baseRaw);
+    if (!Number.isFinite(baseSec) || baseSec <= 0) return tc;
+    const mins = Math.round(baseSec / 60);
+    return `${mins}+${incRaw ?? "0"}`;
+  };
+
+  const formatRelativeTime = (iso: string): string => {
+    const diffMs = nowMs - new Date(iso).getTime();
+    const diffMin = Math.floor(diffMs / 60000);
+    if (diffMin < 1) return "just now";
+    if (diffMin < 60) return `${diffMin} min ago`;
+    const diffHrs = Math.floor(diffMin / 60);
+    if (diffHrs < 24) return `${diffHrs} hour${diffHrs === 1 ? "" : "s"} ago`;
+    const diffDays = Math.floor(diffHrs / 24);
+    if (diffDays < 7) return `${diffDays} day${diffDays === 1 ? "" : "s"} ago`;
+    return new Date(iso).toLocaleDateString();
   };
 
   return (
@@ -307,36 +440,36 @@ export const Dashboard = () => {
                       tagColor="text-cyan-400"
                       time="1"
                       description="Fast & high-intensity reflex calculation"
-                      rating={1428}
-                      delta="+12"
-                      onClick={() => handleNavigateTab("play")}
+                      rating={ratings?.bullet.rating ?? 1200}
+                      delta={`${ratings?.bullet.winsCount ?? 0}W`}
+                      onClick={() => navigate("/pvp?tc=60+0", { state: location.state })}
                     />
                     <QuickPlayCard
                       category="BLITZ"
                       tagColor="text-amber-400"
                       time="3"
                       description="Fast competitive tactical games"
-                      rating={1542}
-                      delta="+24"
-                      onClick={() => handleNavigateTab("play")}
+                      rating={ratings?.blitz.rating ?? 1200}
+                      delta={`${ratings?.blitz.winsCount ?? 0}W`}
+                      onClick={() => navigate("/pvp?tc=180+0", { state: location.state })}
                     />
                     <QuickPlayCard
                       category="RAPID"
                       tagColor="text-emerald-400"
                       time="10"
                       description="Balanced strategic & positional play"
-                      rating={1618}
-                      delta="+8"
-                      onClick={() => handleNavigateTab("play")}
+                      rating={ratings?.rapid.rating ?? 1200}
+                      delta={`${ratings?.rapid.winsCount ?? 0}W`}
+                      onClick={() => navigate("/pvp?tc=600+0", { state: location.state })}
                     />
                     <QuickPlayCard
                       category="CLASSICAL"
                       tagColor="text-sky-400"
                       time="30"
                       description="Deep intellectual calculation & endgames"
-                      rating={1684}
-                      delta="+5"
-                      onClick={() => handleNavigateTab("play")}
+                      rating={ratings?.classical.rating ?? 1200}
+                      delta={`${ratings?.classical.winsCount ?? 0}W`}
+                      onClick={() => navigate("/pvp?tc=1800+0", { state: location.state })}
                     />
                   </div>
                 </section>
@@ -641,180 +774,240 @@ export const Dashboard = () => {
 
                 {/* 4. GAME HISTORY SECTION */}
                 <section>
-                  <div className="flex items-center justify-between mb-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3">
                     <div className="flex items-center gap-2">
                       <RotateCcw className="h-4 w-4 text-cyan-400" />
                       <h2 className="text-xs sm:text-sm font-bold tracking-wider text-white uppercase">
                         GAME HISTORY
                       </h2>
                     </div>
-                    <button
-                      type="button"
-                      className="flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white cursor-pointer transition"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      <span>Export PGN</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* Time Class Filter Pills */}
+                      <div className="flex items-center gap-1 bg-[#0c101a] border border-zinc-800/80 rounded-xl p-0.5 text-[10px] font-semibold">
+                        {(["", "bullet", "blitz", "rapid", "classical"] as const).map((tc) => (
+                          <button
+                            key={tc || "all"}
+                            type="button"
+                            onClick={() => setSelectedTimeClass(tc)}
+                            className={`px-2 py-1 rounded-lg capitalize transition cursor-pointer ${
+                              selectedTimeClass === tc
+                                ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
+                                : "text-zinc-400 hover:text-white"
+                            }`}
+                          >
+                            {tc || "All"}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Monthly Archive Filter */}
+                      {availableMonths.length > 0 && (
+                        <select
+                          value={selectedMonth}
+                          onChange={(e) => setSelectedMonth(e.target.value)}
+                          aria-label="Filter by month"
+                          className="bg-[#0c101a] border border-zinc-800/80 rounded-xl px-2.5 py-1 text-[11px] font-semibold text-zinc-300 outline-none focus:border-cyan-500/40 cursor-pointer"
+                        >
+                          <option value="">All Months</option>
+                          {availableMonths.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => void handleExportHistoryPgn()}
+                        disabled={!isAuthenticated || historyItems.length === 0 || isExportingPgn}
+                        className="flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white disabled:opacity-40 cursor-pointer transition px-2 py-1 rounded-xl border border-zinc-800/80 bg-[#0c101a]"
+                      >
+                        {isExportingPgn ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        <span>Export PGN</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div className="rounded-2xl bg-[#0c101a]/90 border border-zinc-800/80 overflow-x-auto shadow-xl">
-                    <table className="w-full text-left text-xs whitespace-nowrap">
-                      <thead>
-                        <tr className="border-b border-zinc-800/80 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                          <th className="py-3 px-4">TYPE</th>
-                          <th className="py-3 px-4">OPPONENT</th>
-                          <th className="py-3 px-4">RESULT</th>
-                          <th className="py-3 px-4">ACCURACY</th>
-                          <th className="py-3 px-4">RATING</th>
-                          <th className="py-3 px-4 text-right">TIME</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-zinc-800/50">
-                        {/* Row 1 */}
-                        <tr className="hover:bg-zinc-800/20 transition-colors">
-                          <td className="py-3 px-4">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-400 font-bold text-[11px]">
-                              <Zap className="h-3 w-3 fill-amber-400" />
-                              3+0
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <div className="flex items-center gap-2.5">
-                              <div className="w-6 h-6 rounded-full bg-zinc-800 text-zinc-300 font-bold text-[11px] flex items-center justify-center shrink-0">
-                                K
-                              </div>
-                              <span className="text-white font-semibold">KnightKing</span>
-                              <span className="text-zinc-500">(1524)</span>
-                            </div>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 border border-emerald-500/30 text-emerald-400">
-                              WIN
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
-                              91.4%
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="font-bold text-emerald-400">+18</span>
-                          </td>
-                          <td className="py-3 px-4 text-right text-zinc-400">
-                            2 min ago
-                          </td>
-                        </tr>
+                    {!isAuthenticated ? (
+                      <div className="p-8 text-center space-y-2.5">
+                        <p className="text-xs text-zinc-400">
+                          Sign in to automatically record your bot and match games into your archive.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => navigate("/signin")}
+                          className="px-4 py-2 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs font-bold cursor-pointer"
+                        >
+                          Sign In
+                        </button>
+                      </div>
+                    ) : isLoadingHistory ? (
+                      <div className="p-8 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                        <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                        <span>Loading game archive...</span>
+                      </div>
+                    ) : historyError ? (
+                      <div className="p-6 text-center text-xs text-rose-400">
+                        {historyError}
+                      </div>
+                    ) : historyItems.length === 0 ? (
+                      <div className="p-8 text-center space-y-2.5">
+                        <p className="text-xs text-zinc-400">
+                          No completed games saved yet for this filter. Play a bot match to record your first game!
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => handleNavigateTab("bots")}
+                          className="px-4 py-2 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs font-bold cursor-pointer"
+                        >
+                          Play Chess Bots
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <table className="w-full text-left text-xs whitespace-nowrap">
+                          <thead>
+                            <tr className="border-b border-zinc-800/80 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                              <th className="py-3 px-4">TYPE</th>
+                              <th className="py-3 px-4">OPPONENT</th>
+                              <th className="py-3 px-4">RESULT</th>
+                              <th className="py-3 px-4">ACCURACY</th>
+                              <th className="py-3 px-4">MODE / RATING</th>
+                              <th className="py-3 px-4 text-right">TIME</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-zinc-800/50">
+                            {historyItems.map((item) => {
+                              const tcBadge =
+                                item.timeClass === "bullet"
+                                  ? {
+                                      cls: "bg-cyan-500/10 border-cyan-500/25 text-cyan-400",
+                                      Icon: Flame,
+                                    }
+                                  : item.timeClass === "blitz"
+                                  ? {
+                                      cls: "bg-amber-500/10 border-amber-500/25 text-amber-400",
+                                      Icon: Zap,
+                                    }
+                                  : item.timeClass === "classical"
+                                  ? {
+                                      cls: "bg-sky-500/10 border-sky-500/25 text-sky-400",
+                                      Icon: Hourglass,
+                                    }
+                                  : {
+                                      cls: "bg-emerald-500/10 border-emerald-500/25 text-emerald-400",
+                                      Icon: Clock,
+                                    };
+                              const TcIcon = tcBadge.Icon;
+                              const outcomeBadge =
+                                item.outcome === "win"
+                                  ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
+                                  : item.outcome === "loss"
+                                  ? "bg-rose-500/15 border-rose-500/30 text-rose-400"
+                                  : "bg-zinc-800 border-zinc-700/70 text-zinc-300";
 
-                        {/* Row 2 */}
-                        <tr className="hover:bg-zinc-800/20 transition-colors">
-                          <td className="py-3 px-4">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 font-bold text-[11px]">
-                              <Clock className="h-3 w-3" />
-                              10+0
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <div className="flex items-center gap-2.5">
-                              <div className="w-6 h-6 rounded-full bg-zinc-800 text-zinc-300 font-bold text-[11px] flex items-center justify-center shrink-0">
-                                C
-                              </div>
-                              <span className="text-white font-semibold">ChessMaster</span>
-                              <span className="text-zinc-500">(1630)</span>
-                            </div>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-500/15 border border-rose-500/30 text-rose-400">
-                              LOSS
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-zinc-800 border border-zinc-700/60 text-zinc-300">
-                              78.9%
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="font-bold text-rose-400">-12</span>
-                          </td>
-                          <td className="py-3 px-4 text-right text-zinc-400">
-                            18 min ago
-                          </td>
-                        </tr>
+                              return (
+                                <tr
+                                  key={item.gameId}
+                                  onClick={() =>
+                                    navigate(`/games/${item.gameId}`, { state: location.state })
+                                  }
+                                  className="hover:bg-zinc-800/30 transition-colors cursor-pointer"
+                                >
+                                  <td className="py-3 px-4">
+                                    <span
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border font-bold text-[11px] ${tcBadge.cls}`}
+                                    >
+                                      <TcIcon className="h-3 w-3" />
+                                      {formatTimeControlLabel(item.timeControl)}
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-4">
+                                    <div className="flex items-center gap-2.5">
+                                      <div className="w-6 h-6 rounded-full bg-zinc-800 text-zinc-300 font-bold text-[11px] flex items-center justify-center shrink-0">
+                                        {item.opponentName.charAt(0).toUpperCase()}
+                                      </div>
+                                      <span className="text-white font-semibold">
+                                        {item.opponentName}
+                                      </span>
+                                      {item.opponentRating !== null && (
+                                        <span className="text-zinc-500">
+                                          ({item.opponentRating})
+                                        </span>
+                                      )}
+                                      <span className="text-[10px] text-zinc-500">
+                                        as {item.color === "w" ? "White" : "Black"}
+                                      </span>
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-4">
+                                    <span
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase border ${outcomeBadge}`}
+                                    >
+                                      {item.outcome}
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-4">
+                                    {item.accuracy !== null ? (
+                                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
+                                        {item.accuracy.toFixed(1)}%
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
+                                        <Eye className="h-3 w-3" />
+                                        <span>Review</span>
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-3 px-4">
+                                    {item.rated ? (
+                                      <span
+                                        className={`font-bold ${
+                                          item.ratingDelta >= 0
+                                            ? "text-emerald-400"
+                                            : "text-rose-400"
+                                        }`}
+                                      >
+                                        {item.ratingDelta >= 0
+                                          ? `+${item.ratingDelta}`
+                                          : item.ratingDelta}
+                                      </span>
+                                    ) : (
+                                      <span className="text-zinc-400 uppercase text-[10px] font-semibold">
+                                        {item.mode} • {Math.ceil(item.plyCount / 2)}m
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-3 px-4 text-right text-zinc-400">
+                                    {formatRelativeTime(item.endedAt)}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
 
-                        {/* Row 3 */}
-                        <tr className="hover:bg-zinc-800/20 transition-colors">
-                          <td className="py-3 px-4">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/10 border border-cyan-500/25 text-cyan-400 font-bold text-[11px]">
-                              <Flame className="h-3 w-3" />
-                              1+0
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <div className="flex items-center gap-2.5">
-                              <div className="w-6 h-6 rounded-full bg-zinc-800 text-zinc-300 font-bold text-[11px] flex items-center justify-center shrink-0">
-                                Q
-                              </div>
-                              <span className="text-white font-semibold">QueenSlayer</span>
-                              <span className="text-zinc-500">(1419)</span>
-                            </div>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 border border-emerald-500/30 text-emerald-400">
-                              WIN
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
-                              88.2%
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="font-bold text-emerald-400">+9</span>
-                          </td>
-                          <td className="py-3 px-4 text-right text-zinc-400">
-                            1 hour ago
-                          </td>
-                        </tr>
-
-                        {/* Row 4 */}
-                        <tr className="hover:bg-zinc-800/20 transition-colors">
-                          <td className="py-3 px-4">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-500/10 border border-sky-500/25 text-sky-400 font-bold text-[11px]">
-                              <Hourglass className="h-3 w-3" />
-                              30+0
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <div className="flex items-center gap-2.5">
-                              <div className="w-6 h-6 rounded-full bg-zinc-800 text-zinc-300 font-bold text-[11px] flex items-center justify-center shrink-0">
-                                R
-                              </div>
-                              <span className="text-white font-semibold">RookKing</span>
-                              <span className="text-zinc-500">(1682)</span>
-                            </div>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-zinc-800 border border-zinc-700/70 text-zinc-300">
-                              DRAW
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
+                        {nextCursor && (
+                          <div className="p-3 border-t border-zinc-800/60 flex justify-center">
                             <button
                               type="button"
-                              className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 flex items-center gap-1 transition cursor-pointer"
+                              onClick={() => void handleLoadMoreHistory()}
+                              disabled={isLoadingMore}
+                              className="px-4 py-1.5 rounded-xl border border-zinc-700/80 bg-zinc-900 hover:bg-zinc-800 text-xs font-semibold text-zinc-300 hover:text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                             >
-                              <Eye className="h-3 w-3" />
-                              <span>Review</span>
+                              {isLoadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                              <span>{isLoadingMore ? "Loading..." : "Load More Games"}</span>
                             </button>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="font-bold text-emerald-400">+2</span>
-                          </td>
-                          <td className="py-3 px-4 text-right text-zinc-400">
-                            3 hours ago
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
                 </section>
               </div>

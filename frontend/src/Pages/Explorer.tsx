@@ -1,0 +1,522 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { Chess, type Square } from "chess.js";
+import { Chessboard, defaultPieces } from "react-chessboard";
+import {
+  BookOpen,
+  Calendar,
+  ChevronLeft,
+  Database,
+  Eye,
+  Loader2,
+  Menu,
+  RefreshCw,
+  RotateCcw,
+  X,
+} from "lucide-react";
+import Sidebar from "../components/Sidebar/Sidebar";
+import { getAuthToken, getStoredUser } from "../lib/auth";
+import {
+  backfillExplorerIndex,
+  fetchExplorerPosition,
+  fetchPlayerArchivesList,
+  fetchPlayerMonthlyArchive,
+  type ExplorerPositionResponse,
+  type PubApiMonthlyGame,
+} from "../lib/explorerApi";
+
+export const ExplorerPage: React.FC = () => {
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const storedUser = getStoredUser();
+  const authToken = getAuthToken();
+  const state = location.state as {
+    user?: { displayName?: string; handle?: string; avatarUrl?: string };
+    displayName?: string;
+    registeredHandle?: string;
+  } | null;
+
+  const displayName =
+    state?.user?.displayName || state?.displayName || storedUser?.displayName || "Dhruvil";
+  const rawHandle =
+    state?.user?.handle || state?.registeredHandle || storedUser?.handle || "dhruvil";
+  const cleanHandle = rawHandle.replace(/^@/, "");
+  const handle = `@${cleanHandle}`;
+  const user = {
+    name: displayName,
+    handle,
+    avatarUrl: state?.user?.avatarUrl || storedUser?.avatarUrl,
+  };
+
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [fenHistory, setFenHistory] = useState<string[]>(() => [new Chess().fen()]);
+  const [sanPath, setSanPath] = useState<string[]>([]);
+  const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
+  const [legalMoves, setLegalMoves] = useState<Square[]>([]);
+
+  const currentFen = fenHistory[fenHistory.length - 1];
+  const boardChess = useMemo(() => new Chess(currentFen), [currentFen]);
+
+  // Explorer stats state
+  const [explorerStats, setExplorerStats] = useState<ExplorerPositionResponse | null>(null);
+  const [loadedFen, setLoadedFen] = useState<string | null>(null);
+  const [explorerError, setExplorerError] = useState<string | null>(null);
+  const [isBackfilling, setIsBackfilling] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+
+  const isLoadingStats = loadedFen !== `${currentFen}|${refreshNonce}`;
+
+  useEffect(() => {
+    let cancelled = false;
+    const key = `${currentFen}|${refreshNonce}`;
+
+    fetchExplorerPosition(currentFen)
+      .then((res) => {
+        if (!cancelled) {
+          setExplorerError(null);
+          setExplorerStats(res);
+          setLoadedFen(key);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setExplorerError(err instanceof Error ? err.message : "Failed to load position stats");
+          setLoadedFen(key);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentFen, refreshNonce]);
+
+  // PubAPI Monthly Archives state
+  const [archiveUrls, setArchiveUrls] = useState<string[]>([]);
+  const [selectedArchive, setSelectedArchive] = useState<string>("");
+  const [monthlyGames, setMonthlyGames] = useState<PubApiMonthlyGame[]>([]);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!cleanHandle) return;
+    let cancelled = false;
+
+    fetchPlayerArchivesList(cleanHandle)
+      .then((urls) => {
+        if (cancelled) return;
+        setArchiveUrls(urls);
+        if (urls.length > 0) {
+          setSelectedArchive(urls[urls.length - 1]);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setArchiveUrls([]);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [cleanHandle]);
+
+  useEffect(() => {
+    if (!selectedArchive) return;
+    const match = selectedArchive.match(/\/games\/(\d{4})\/(\d{2})$/);
+    if (!match) return;
+    const [, year, month] = match;
+
+    let cancelled = false;
+    fetchPlayerMonthlyArchive(cleanHandle, year, month)
+      .then((games) => {
+        if (!cancelled) {
+          setArchiveError(null);
+          setMonthlyGames(games);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setArchiveError(err instanceof Error ? err.message : "Failed to load monthly archive");
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [cleanHandle, selectedArchive]);
+
+  const applyMove = (move: string | { from: Square; to: Square; promotion?: "q" | "r" | "b" | "n" }) => {
+    const nextChess = new Chess(currentFen);
+    try {
+      const executed = nextChess.move(move);
+      if (!executed) return false;
+      setFenHistory((prev) => [...prev, executed.after]);
+      setSanPath((prev) => [...prev, executed.san]);
+      setSelectedSquare(null);
+      setLegalMoves([]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleStepBack = () => {
+    if (fenHistory.length <= 1) return;
+    setFenHistory((prev) => prev.slice(0, -1));
+    setSanPath((prev) => prev.slice(0, -1));
+    setSelectedSquare(null);
+    setLegalMoves([]);
+  };
+
+  const handleResetBoard = () => {
+    setFenHistory([new Chess().fen()]);
+    setSanPath([]);
+    setSelectedSquare(null);
+    setLegalMoves([]);
+  };
+
+  const handleBackfill = async () => {
+    if (!authToken || isBackfilling) return;
+    setIsBackfilling(true);
+    try {
+      await backfillExplorerIndex();
+      setRefreshNonce((n) => n + 1);
+    } catch (err) {
+      setExplorerError(err instanceof Error ? err.message : "Backfill failed");
+    } finally {
+      setIsBackfilling(false);
+    }
+  };
+
+  const customSquareStyles = useMemo(() => {
+    const styles: Record<string, React.CSSProperties> = {};
+    if (selectedSquare) {
+      styles[selectedSquare] = {
+        backgroundColor: "rgba(6, 182, 212, 0.45)",
+        boxShadow: "inset 0 0 0 2px #00bcd4",
+      };
+    }
+    legalMoves.forEach((sq) => {
+      const hasPiece = boardChess.get(sq);
+      styles[sq] = {
+        background: hasPiece
+          ? "radial-gradient(circle, transparent 62%, rgba(6, 182, 212, 0.9) 64%, rgba(6, 182, 212, 0.9) 76%, transparent 78%)"
+          : "radial-gradient(circle, rgba(6, 182, 212, 0.8) 25%, transparent 27%)",
+        cursor: "pointer",
+      };
+    });
+    return styles;
+  }, [selectedSquare, legalMoves, boardChess]);
+
+  const handleSidebarItemClick = (id: string) => {
+    const target = id.toLowerCase();
+    if (target === "explorer") return;
+    if (target === "home") {
+      navigate("/dashboard", { state: location.state });
+      return;
+    }
+    navigate(`/${target}`, { state: location.state });
+  };
+
+  return (
+    <div className="flex h-screen w-full bg-[#07090e] text-white overflow-hidden selection:bg-cyan-500/30 selection:text-cyan-200 font-sans">
+      <div className="hidden md:flex shrink-0">
+        <Sidebar activeItem="explorer" onItemClick={handleSidebarItemClick} user={user} />
+      </div>
+
+      {mobileSidebarOpen && (
+        <div
+          onClick={() => setMobileSidebarOpen(false)}
+          className="fixed inset-0 z-40 bg-black/75 backdrop-blur-sm md:hidden"
+        />
+      )}
+
+      <div
+        className={`fixed inset-y-0 left-0 z-50 transform md:hidden transition-transform duration-300 ${
+          mobileSidebarOpen ? "translate-x-0" : "-translate-x-full"
+        }`}
+      >
+        <div className="relative h-full">
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen(false)}
+            aria-label="Close Sidebar"
+            className="absolute top-4 right-3 text-zinc-400 hover:text-white z-50 p-1.5 rounded-lg bg-zinc-800/80 cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <Sidebar
+            activeItem="explorer"
+            onItemClick={(id) => {
+              handleSidebarItemClick(id);
+              setMobileSidebarOpen(false);
+            }}
+            user={user}
+          />
+        </div>
+      </div>
+
+      <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
+        <header className="flex items-center justify-between px-4 sm:px-6 py-3 border-b border-zinc-800/80 bg-[#080b11] sticky top-0 z-30">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              aria-label="Open Sidebar"
+              className="md:hidden p-2 rounded-xl border border-zinc-800 bg-[#121622] text-zinc-300 cursor-pointer"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <BookOpen className="h-4 w-4 text-cyan-400" />
+            <h1 className="text-sm sm:text-base font-bold tracking-wider uppercase">
+              Opening Explorer & Monthly Archives
+            </h1>
+          </div>
+
+          {authToken && (
+            <button
+              type="button"
+              onClick={() => void handleBackfill()}
+              disabled={isBackfilling}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-zinc-800 bg-[#121622] hover:border-cyan-500/40 text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 text-cyan-400 ${isBackfilling ? "animate-spin" : ""}`} />
+              <span>Sync Completed Games</span>
+            </button>
+          )}
+        </header>
+
+        <div className="p-4 sm:p-6 max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* LEFT: Interactive Exploration Board */}
+          <div className="lg:col-span-5 space-y-3">
+            <div className="rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-3 shadow-2xl">
+              <div className="aspect-square w-full max-w-[440px] mx-auto rounded-xl overflow-hidden border border-zinc-700/60">
+                <Chessboard
+                  options={{
+                    position: currentFen,
+                    onPieceDrop: ({ sourceSquare, targetSquare }) => {
+                      if (!targetSquare) return false;
+                      return applyMove({
+                        from: sourceSquare as Square,
+                        to: targetSquare as Square,
+                        promotion: "q",
+                      });
+                    },
+                    onSquareClick: ({ square }) => {
+                      const sq = square as Square;
+                      if (selectedSquare) {
+                        if (selectedSquare === sq) {
+                          setSelectedSquare(null);
+                          setLegalMoves([]);
+                          return;
+                        }
+                        if (
+                          applyMove({
+                            from: selectedSquare,
+                            to: sq,
+                            promotion: "q",
+                          })
+                        ) {
+                          return;
+                        }
+                      }
+                      const piece = boardChess.get(sq);
+                      if (piece && piece.color === boardChess.turn()) {
+                        setSelectedSquare(sq);
+                        setLegalMoves(
+                          boardChess
+                            .moves({ square: sq, verbose: true })
+                            .map((m) => m.to as Square)
+                        );
+                      }
+                    },
+                    pieces: defaultPieces,
+                    lightSquareStyle: { backgroundColor: "#cdd9e5" },
+                    darkSquareStyle: { backgroundColor: "#476685" },
+                    squareStyles: customSquareStyles,
+                    animationDurationInMs: 160,
+                    showNotation: true,
+                  }}
+                />
+              </div>
+
+              <div className="mt-3 flex items-center justify-between gap-2">
+                <div className="text-xs font-mono text-zinc-400 truncate">
+                  {sanPath.length > 0 ? sanPath.join(" ") : "Starting Position"}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleStepBack}
+                    disabled={fenHistory.length <= 1}
+                    className="px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    <span>Back</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetBoard}
+                    disabled={fenHistory.length <= 1}
+                    className="px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>Reset</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* RIGHT: Opening Move Stats + Monthly Archives */}
+          <div className="lg:col-span-7 space-y-6">
+            {/* Opening Explorer Panel */}
+            <section className="rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-5 shadow-xl space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Database className="h-4 w-4 text-cyan-400" />
+                  <h2 className="text-xs sm:text-sm font-bold tracking-wider uppercase text-white">
+                    Position Database
+                  </h2>
+                </div>
+                {explorerStats && (
+                  <span className="text-xs font-mono text-zinc-400">
+                    {explorerStats.totalGames.toLocaleString()} games from here
+                  </span>
+                )}
+              </div>
+
+              {explorerError ? (
+                <p className="text-xs text-rose-400">{explorerError}</p>
+              ) : isLoadingStats ? (
+                <div className="py-8 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                  <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                  <span>Querying opening read model...</span>
+                </div>
+              ) : !explorerStats || explorerStats.moves.length === 0 ? (
+                <div className="py-6 text-center text-xs text-zinc-400 space-y-2">
+                  <p>No recorded games reach this position yet.</p>
+                  {authToken && (
+                    <p className="text-zinc-500">
+                      Play games or click &ldquo;Sync Completed Games&rdquo; to populate the opening tree.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {explorerStats.moves.map((mv) => (
+                    <button
+                      key={mv.uci}
+                      type="button"
+                      onClick={() => applyMove(mv.san)}
+                      className="w-full text-left rounded-xl border border-zinc-800/80 bg-[#111726]/70 hover:border-cyan-500/40 hover:bg-[#151d30] p-2.5 transition cursor-pointer space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2.5">
+                          <span className="font-mono font-bold text-white text-sm">
+                            {mv.san}
+                          </span>
+                          <span className="text-[11px] text-zinc-400">
+                            {mv.totalGames} game{mv.totalGames === 1 ? "" : "s"}
+                          </span>
+                          {mv.avgRating !== null && (
+                            <span className="text-[10px] font-mono text-zinc-500">
+                              Avg {mv.avgRating}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono space-x-2">
+                          <span className="text-emerald-400">{mv.whiteWinPct}% W</span>
+                          <span className="text-zinc-400">{mv.drawPct}% D</span>
+                          <span className="text-rose-400">{mv.blackWinPct}% B</span>
+                        </div>
+                      </div>
+
+                      {/* Win / Draw / Loss Bar */}
+                      <div className="h-2 w-full rounded-full overflow-hidden flex bg-zinc-900">
+                        <div
+                          style={{ width: `${mv.whiteWinPct}%` }}
+                          className="bg-emerald-400 h-full"
+                        />
+                        <div
+                          style={{ width: `${mv.drawPct}%` }}
+                          className="bg-zinc-500 h-full"
+                        />
+                        <div
+                          style={{ width: `${mv.blackWinPct}%` }}
+                          className="bg-rose-500 h-full"
+                        />
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Monthly Archive Explorer (Chess.com PubAPI style) */}
+            <section className="rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-5 shadow-xl space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Calendar className="h-4 w-4 text-cyan-400" />
+                  <h2 className="text-xs sm:text-sm font-bold tracking-wider uppercase text-white">
+                    Monthly Archives ({handle})
+                  </h2>
+                </div>
+
+                {archiveUrls.length > 0 && (
+                  <select
+                    value={selectedArchive}
+                    onChange={(e) => setSelectedArchive(e.target.value)}
+                    aria-label="Select archive month"
+                    className="bg-zinc-950 border border-zinc-800 rounded-xl px-2.5 py-1 text-xs font-mono text-zinc-300 outline-none focus:border-cyan-500/40"
+                  >
+                    {archiveUrls.map((url) => {
+                      const label = url.split("/").slice(-2).join("/");
+                      return (
+                        <option key={url} value={url}>
+                          {label}
+                        </option>
+                      );
+                    })}
+                  </select>
+                )}
+              </div>
+
+              {archiveError ? (
+                <p className="text-xs text-rose-400">{archiveError}</p>
+              ) : archiveUrls.length === 0 ? (
+                <p className="text-xs text-zinc-400">
+                  No monthly archive buckets found for {handle} yet.
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">
+                  {monthlyGames.map((g) => (
+                    <div
+                      key={g.uuid}
+                      onClick={() => navigate(`/games/${g.uuid}`, { state: location.state })}
+                      className="rounded-xl border border-zinc-800/80 bg-[#111726]/60 hover:border-cyan-500/40 p-3 flex items-center justify-between gap-3 cursor-pointer transition text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-white truncate">
+                          {g.white.username} vs {g.black.username}
+                        </div>
+                        <div className="text-[11px] text-zinc-400 font-mono truncate">
+                          TCN: {g.tcn.slice(0, 18)}
+                          {g.tcn.length > 18 ? "…" : ""} • {g.time_control}
+                        </div>
+                      </div>
+                      <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-bold shrink-0">
+                        <Eye className="h-3 w-3" />
+                        <span>Replay</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default ExplorerPage;

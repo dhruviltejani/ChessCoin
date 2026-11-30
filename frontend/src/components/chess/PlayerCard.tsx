@@ -12,6 +12,19 @@ interface PlayerCardProps {
   dialogue?: string | null;
   capturedPieces?: string[];
   isActiveTurn?: boolean;
+  clockMs?: number;
+}
+
+function formatClockDisplay(ms: number): string {
+  const clamped = Math.max(0, ms);
+  if (clamped < 10_000) {
+    const secs = (clamped / 1000).toFixed(1);
+    return `0:0${secs}`.replace("0:010.0", "0:10.0");
+  }
+  const totalSec = Math.ceil(clamped / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 export const PlayerCard: React.FC<PlayerCardProps> = ({
@@ -24,6 +37,7 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
   dialogue = null,
   capturedPieces = [],
   isActiveTurn = false,
+  clockMs,
 }) => {
   const isWhite = side === "White";
   const displayTitle = bot ? bot.name : playerName || side;
@@ -98,8 +112,8 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
         </div>
       </div>
 
-      {/* Right: Bot Banter Pill (if active) + Captured Pieces */}
-      <div className="flex items-center gap-2 min-h-[20px] shrink-0 max-w-[48%]">
+      {/* Right: Bot Banter Pill + Captured Pieces + Optional Live Clock */}
+      <div className="flex items-center gap-2 min-h-[20px] shrink-0 max-w-[56%]">
         {bot && dialogue && (
           <span
             title={dialogue}
@@ -118,9 +132,23 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
             ))}
           </div>
         ) : (
-          !dialogue && (
+          !dialogue && clockMs === undefined && (
             <span className="text-[10px] text-zinc-600 font-mono">Ready</span>
           )
+        )}
+
+        {clockMs !== undefined && (
+          <div
+            className={`px-2.5 py-0.5 rounded-lg font-mono text-xs sm:text-sm font-extrabold tracking-wider border transition-colors ${
+              clockMs < 20_000 && isActiveTurn
+                ? "bg-rose-500/20 border-rose-500/50 text-rose-300 animate-pulse"
+                : isActiveTurn
+                ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-200"
+                : "bg-[#141926] border-zinc-800 text-zinc-400"
+            }`}
+          >
+            {formatClockDisplay(clockMs)}
+          </div>
         )}
       </div>
     </div>

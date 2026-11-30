@@ -11,9 +11,40 @@ import {
   resetPasswordSchema,
 } from "../schemas/authSchema.js";
 import { sendPasswordResetEmail } from "../services/mailService.js";
+import { signAuthToken } from "../services/tokenService.js";
+import type { AuthenticatedRequest } from "../middleware/authMiddleware.js";
 
 const googleClientId = process.env.GOOGLE_CLIENT_ID;
 const oauth2Client = new OAuth2Client(googleClientId);
+
+interface DbUserRow {
+  id: string;
+  display_name: string;
+  handle: string;
+  email: string;
+  avatar_piece: string;
+  created_at?: Date | string;
+}
+
+function serializeUserAndToken(user: DbUserRow) {
+  const token = signAuthToken({
+    userId: user.id,
+    handle: user.handle,
+    email: user.email,
+  });
+
+  return {
+    token,
+    user: {
+      id: user.id,
+      displayName: user.display_name,
+      handle: user.handle,
+      email: user.email,
+      avatarPiece: user.avatar_piece,
+      ...(user.created_at ? { createdAt: user.created_at } : {}),
+    },
+  };
+}
 
 export const registerUser = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -83,14 +114,7 @@ export const registerUser = async (req: Request, res: Response): Promise<void> =
     res.status(201).json({
       success: true,
       message: "Account created successfully",
-      user: {
-        id: newUser.id,
-        displayName: newUser.display_name,
-        handle: newUser.handle,
-        email: newUser.email,
-        avatarPiece: newUser.avatar_piece,
-        createdAt: newUser.created_at,
-      },
+      ...serializeUserAndToken(newUser),
     });
   } catch (error) {
     console.error("Error registering user:", error);
@@ -298,13 +322,7 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
         res.status(200).json({
           success: true,
           isNewUser: false,
-          user: {
-            id: user.id,
-            displayName: user.display_name,
-            handle: user.handle,
-            email: user.email,
-            avatarPiece: user.avatar_piece,
-          },
+          ...serializeUserAndToken(user),
         });
       } else {
         res.status(200).json({
@@ -336,13 +354,7 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
         success: true,
         message: "Welcome back!",
         isNewUser: false,
-        user: {
-          id: user.id,
-          displayName: user.display_name,
-          handle: user.handle,
-          email: user.email,
-          avatarPiece: user.avatar_piece,
-        },
+        ...serializeUserAndToken(user),
       });
       return;
     }
@@ -414,14 +426,7 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
       success: true,
       message: "Account created successfully with Google",
       isNewUser: true,
-      user: {
-        id: newUser.id,
-        displayName: newUser.display_name,
-        handle: newUser.handle,
-        email: newUser.email,
-        avatarPiece: newUser.avatar_piece,
-        createdAt: newUser.created_at,
-      },
+      ...serializeUserAndToken(newUser),
     });
   } catch (error) {
     console.error("Error in googleAuth handler:", error);
@@ -497,14 +502,7 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
     res.status(200).json({
       success: true,
       message: `Welcome back, ${user.display_name}!`,
-      user: {
-        id: user.id,
-        displayName: user.display_name,
-        handle: user.handle,
-        email: user.email,
-        avatarPiece: user.avatar_piece,
-        createdAt: user.created_at,
-      },
+      ...serializeUserAndToken(user),
     });
   } catch (error) {
     console.error("Error logging in user:", error);
@@ -714,6 +712,51 @@ export const resetPassword = async (req: Request, res: Response): Promise<void> 
     res.status(500).json({
       success: false,
       message: "Internal server error while resetting password",
+    });
+  }
+};
+
+/**
+ * Return the authenticated user's fresh profile from PostgreSQL.
+ */
+export const getCurrentUser = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    const userId = req.auth?.userId;
+    if (!userId) {
+      res.status(401).json({ success: false, message: "Authentication required" });
+      return;
+    }
+
+    const userRes = await query(
+      `SELECT id, display_name, handle, email, avatar_piece, created_at
+       FROM users
+       WHERE id = $1
+       LIMIT 1`,
+      [userId]
+    );
+
+    if (userRes.rows.length === 0) {
+      res.status(404).json({ success: false, message: "User account not found" });
+      return;
+    }
+
+    const user = userRes.rows[0];
+    res.status(200).json({
+      success: true,
+      user: {
+        id: user.id,
+        displayName: user.display_name,
+        handle: user.handle,
+        email: user.email,
+        avatarPiece: user.avatar_piece,
+        createdAt: user.created_at,
+      },
+    });
+  } catch (error) {
+    console.error("Error fetching current user:", error);
+    res.status(500).json({
+      success: false,
+      message: "Internal server error while loading user profile",
     });
   }
 };

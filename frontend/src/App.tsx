@@ -9,6 +9,9 @@ import Dashboard from "./Pages/Dashboard";
 import PlayPage from "./Pages/Play";
 import BotsPage from "./Pages/Bots";
 import Tournaments from "./Pages/Tournaments";
+import GameReplayPage from "./Pages/GameReplay";
+import PvpPlayPage from "./Pages/PvpPlay";
+import ExplorerPage from "./Pages/Explorer";
 
 const GOOGLE_CLIENT_ID =
   import.meta.env.VITE_GOOGLE_CLIENT_ID || "chesscoin-app.apps.googleusercontent.com";
@@ -35,7 +38,11 @@ function App() {
           <Route path="/notifications" element={<Dashboard />} />
           <Route path="/settings" element={<Dashboard />} />
           <Route path="/play" element={<PlayPage />} />
+          <Route path="/pvp" element={<PvpPlayPage />} />
+          <Route path="/pvp/:gameId" element={<PvpPlayPage />} />
           <Route path="/bots" element={<BotsPage />} />
+          <Route path="/explorer" element={<ExplorerPage />} />
+          <Route path="/games/:id" element={<GameReplayPage />} />
           <Route path="*" element={<Navigate to="/signup" replace />} />
         </Routes>
       </BrowserRouter>

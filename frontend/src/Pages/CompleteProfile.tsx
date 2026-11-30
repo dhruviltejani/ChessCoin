@@ -6,6 +6,7 @@ import AvatarSelectionPanel from "../components/AvatarSelectionPanel";
 import { type ChessPieceId, getChessPiece } from "../components/chessPieces";
 import useHandleAvailability from "../hooks/useHandleAvailability";
 import { apiFetch } from "../lib/api";
+import { saveAuthSession } from "../lib/auth";
 
 interface GoogleProfileState {
   googleUser?: {
@@ -114,6 +115,10 @@ const CompleteProfile = () => {
       if (!response.ok || !data?.success) {
         setApiError(data?.message || "Failed to complete account registration. Please try again.");
         return;
+      }
+
+      if (data.token && data.user) {
+        saveAuthSession(data.token, data.user);
       }
 
       // Navigate immediately to Dashboard
