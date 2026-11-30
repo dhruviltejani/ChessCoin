@@ -9,8 +9,13 @@ import gameRoutes from "./routes/gameRoutes.js";
 import pvpRoutes from "./routes/pvpRoutes.js";
 import explorerRoutes from "./routes/explorerRoutes.js";
 import playerArchiveRoutes from "./routes/playerArchiveRoutes.js";
-import { initSocketServer } from "./realtime/socketServer.js";
-import { initJobQueue } from "./services/jobQueueService.js";
+import {
+  initSocketServer,
+  shutdownRealtimeStores,
+  stopSocketServer,
+} from "./realtime/socketServer.js";
+import { closeJobQueue, initJobQueue } from "./services/jobQueueService.js";
+import { liveStateStore } from "./services/liveStateStore.js";
 
 dotenv.config();
 
@@ -32,11 +37,16 @@ const corsOriginValidator = (
 
   const normalizedOrigin = origin.replace(/\/+$/, "");
 
-  // Allow any localhost or 127.0.0.1 origin (e.g., port 5173, 5174, etc.)
-  const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalizedOrigin);
+  // Allow any localhost, 127.0.0.1, or private LAN origin in non-production for multi-device testing
+  const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(normalizedOrigin);
+  const isPrivateLanOrigin =
+    process.env.NODE_ENV !== "production" &&
+    /^https?:\/\/(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(
+      normalizedOrigin
+    );
   const isConfigured = allowedOrigins.includes(normalizedOrigin);
 
-  if (isLocalhost || isConfigured) {
+  if (isLocalhost || isPrivateLanOrigin || isConfigured) {
     return callback(null, true);
   }
   return callback(new Error(`Origin ${origin} not allowed by CORS`));
@@ -99,5 +109,29 @@ const startServer = async () => {
     console.log(`ChessCoin Backend + WebSocket running on http://localhost:${PORT}`);
   });
 };
+
+let shuttingDown = false;
+const handleShutdown = async (signal: string) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[server] Received ${signal}, shutting down gracefully...`);
+  await stopSocketServer().catch(() => undefined);
+  await Promise.allSettled([
+    shutdownRealtimeStores(),
+    closeJobQueue(),
+    liveStateStore.close(),
+    pool.end(),
+  ]);
+  httpServer.close(() => {
+    process.exit(0);
+  });
+};
+
+process.on("SIGTERM", () => {
+  void handleShutdown("SIGTERM");
+});
+process.on("SIGINT", () => {
+  void handleShutdown("SIGINT");
+});
 
 void startServer();

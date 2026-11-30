@@ -14,13 +14,14 @@ import {
   Link2,
   Loader2,
   Menu,
+  RefreshCw,
   Swords,
+  Users,
   Wifi,
   WifiOff,
   X,
   Zap,
 } from "lucide-react";
-import type { Socket } from "socket.io-client";
 import Sidebar from "../components/Sidebar/Sidebar";
 import PlayerCard from "../components/chess/PlayerCard";
 import NotationLedger from "../components/chess/NotationLedger";
@@ -30,14 +31,15 @@ import type { EvaluatedMove } from "../services/stockfishService";
 import { getAuthToken, getStoredUser } from "../lib/auth";
 import {
   createChallengeGame,
-  createPvpSocket,
   fetchActivePvpGame,
   fetchLivePvpGame,
   fetchMyRatings,
   joinChallengeGame,
+  type GamePresenceSnapshot,
   type PlayerRatingsMap,
   type PvpGameSnapshot,
 } from "../lib/pvpApi";
+import { usePvpSocket } from "../hooks/usePvpSocket";
 
 const TIME_PRESETS = [
   { tc: "60+0", label: "1+0", category: "Bullet", timeClass: "bullet" as const, Icon: Flame },
@@ -87,11 +89,16 @@ export const PvpPlayPage: React.FC = () => {
   const [lobbyError, setLobbyError] = useState<string | null>(null);
 
   // Live Match state
-  const [snapshot, setSnapshot] = useState<PvpGameSnapshot | null>(null);
-  const [isConnected, setIsConnected] = useState(false);
+  const [rawSnapshot, setRawSnapshot] = useState<PvpGameSnapshot | null>(null);
+  const [gamePresence, setGamePresence] = useState<GamePresenceSnapshot | null>(null);
+  const [opponentNotice, setOpponentNotice] = useState<string | null>(null);
   const [matchError, setMatchError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [isJoiningChallenge, setIsJoiningChallenge] = useState(false);
+
+  const snapshot = gameId && rawSnapshot?.gameId === gameId ? rawSnapshot : null;
+  const activePresence =
+    gameId && gamePresence?.gameId === gameId ? gamePresence : null;
 
   // Interactive board state
   const [boardOrientation, setBoardOrientation] = useState<"white" | "black">("white");
@@ -106,31 +113,71 @@ export const PvpPlayPage: React.FC = () => {
   const [isPlayingReplay, setIsPlayingReplay] = useState(false);
   const [showGameOverModal, setShowGameOverModal] = useState(false);
 
-  // Live clock display synced to last snapshot receipt time
+  // Live clock display synced to monotonic performance.now() + calibrated server offset
   const [displayClocks, setDisplayClocks] = useState<{ white: number; black: number }>({
     white: 180_000,
     black: 180_000,
   });
   const snapshotRef = useRef<PvpGameSnapshot | null>(null);
-  const snapshotReceivedAtRef = useRef<number>(0);
-  const socketRef = useRef<Socket | null>(null);
-  const prevSeqRef = useRef<number>(0);
+  const snapshotPerfReceivedAtRef = useRef<number>(0);
+  const snapshotTransitLatencyRef = useRef<number>(0);
+  const serverClockOffsetRef = useRef<number>(0);
+  const updateSyncedSequenceRef = useRef<(seq: number) => void>(() => undefined);
 
   const applyIncomingSnapshot = useCallback(
-    (nextSnap: PvpGameSnapshot, playAudio = false) => {
-      const prevSeq = prevSeqRef.current;
-      prevSeqRef.current = nextSnap.sequenceNo;
+    (
+      nextSnap: PvpGameSnapshot,
+      source: "snapshot" | "move" | "draw" | "finished" = "snapshot"
+    ) => {
+      const prev = snapshotRef.current;
+      const isSameGame = prev?.gameId === nextSnap.gameId;
+
+      if (isSameGame) {
+        if (prev.status === "completed" && nextSnap.status !== "completed") {
+          return;
+        }
+        if (nextSnap.status === "active" && nextSnap.sequenceNo < prev.sequenceNo) {
+          return;
+        }
+      }
+
+      const prevSeq = isSameGame ? prev.sequenceNo : 0;
+      const prevStatus = isSameGame ? prev.status : undefined;
+      const isUnchangedState =
+        isSameGame &&
+        prev.sequenceNo === nextSnap.sequenceNo &&
+        prev.status === nextSnap.status &&
+        prev.drawOfferBy === nextSnap.drawOfferBy &&
+        prev.fen === nextSnap.fen;
+
+      const estimatedServerNow = Date.now() + serverClockOffsetRef.current;
+      const transitLatencyMs =
+        nextSnap.status === "active" && nextSnap.sequenceNo > 0
+          ? Math.max(0, Math.min(2000, estimatedServerNow - nextSnap.serverNowEpochMs))
+          : 0;
 
       snapshotRef.current = nextSnap;
-      snapshotReceivedAtRef.current = Date.now();
-      setSnapshot(nextSnap);
+      snapshotPerfReceivedAtRef.current = performance.now();
+      snapshotTransitLatencyRef.current = transitLatencyMs;
+      updateSyncedSequenceRef.current(nextSnap.sequenceNo);
+
+      setRawSnapshot(nextSnap);
       setDisplayClocks({
-        white: nextSnap.whiteClockMs,
-        black: nextSnap.blackClockMs,
+        white:
+          nextSnap.status === "active" && nextSnap.sequenceNo > 0 && nextSnap.turn === "w"
+            ? Math.max(0, nextSnap.whiteClockMs - transitLatencyMs)
+            : nextSnap.whiteClockMs,
+        black:
+          nextSnap.status === "active" && nextSnap.sequenceNo > 0 && nextSnap.turn === "b"
+            ? Math.max(0, nextSnap.blackClockMs - transitLatencyMs)
+            : nextSnap.blackClockMs,
       });
-      setSelectedSquare(null);
-      setLegalMoves([]);
-      setReviewMoveIdx(null);
+
+      if (!isUnchangedState) {
+        setSelectedSquare(null);
+        setLegalMoves([]);
+        setReviewMoveIdx(null);
+      }
 
       if (nextSnap.black.userId && userId && nextSnap.black.userId === userId) {
         setBoardOrientation("black");
@@ -138,10 +185,10 @@ export const PvpPlayPage: React.FC = () => {
         setBoardOrientation("white");
       }
 
-      if (nextSnap.status === "completed") {
+      if (nextSnap.status === "completed" && prevStatus !== "completed") {
         setShowGameOverModal(true);
         chessSound.playDraw();
-      } else if (playAudio && nextSnap.sequenceNo > prevSeq) {
+      } else if (source === "move" && nextSnap.sequenceNo > prevSeq) {
         const chess = new Chess(nextSnap.fen);
         if (chess.inCheck()) {
           chessSound.playCheck();
@@ -152,6 +199,79 @@ export const PvpPlayPage: React.FC = () => {
     },
     [userId]
   );
+
+  const {
+    connectionStatus,
+    isConnected,
+    rttMs,
+    serverClockOffsetMs,
+    isSubmittingMove,
+    updateSyncedSequence,
+    syncCurrentGame,
+    joinQueue,
+    leaveQueue,
+    sendMove,
+    offerDraw,
+    respondDraw,
+    resign,
+  } = usePvpSocket({
+    authToken,
+    gameId,
+    onSnapshot: (snap, source) => {
+      setMatchError(null);
+      applyIncomingSnapshot(snap, source);
+    },
+    onMatchFound: (snap) => {
+      setIsSearchingQueue(false);
+      setActiveOngoingGame(snap);
+      setShowGameOverModal(false);
+      applyIncomingSnapshot(snap, "snapshot");
+      navigate(`/pvp/${snap.gameId}`, { state: location.state });
+    },
+    onActiveGame: (snap) => {
+      setActiveOngoingGame(snap);
+      if (gameId && snap.gameId === gameId) {
+        applyIncomingSnapshot(snap, "snapshot");
+      }
+    },
+    onActiveGameCleared: (clearedGameId) => {
+      setActiveOngoingGame((prev) => (prev?.gameId === clearedGameId ? null : prev));
+    },
+    onQueueJoined: () => {
+      setIsSearchingQueue(true);
+      setLobbyError(null);
+    },
+    onQueueLeft: () => {
+      setIsSearchingQueue(false);
+    },
+    onPresenceUpdate: (presence) => {
+      setGamePresence(presence);
+    },
+    onOpponentNotice: (notice) => {
+      setOpponentNotice(notice);
+    },
+    onMoveRejected: (reason, latestSnap) => {
+      if (latestSnap) {
+        applyIncomingSnapshot(latestSnap, "snapshot");
+      }
+      setMatchError(reason);
+    },
+    onSocketError: (message, isConnErr) => {
+      if (isConnErr) {
+        setLobbyError(message);
+      } else {
+        setMatchError(message);
+      }
+    },
+  });
+
+  useEffect(() => {
+    serverClockOffsetRef.current = serverClockOffsetMs;
+  }, [serverClockOffsetMs]);
+
+  useEffect(() => {
+    updateSyncedSequenceRef.current = updateSyncedSequence;
+  }, [updateSyncedSequence]);
 
   // Load lobby ratings & active match if user is signed in
   useEffect(() => {
@@ -177,7 +297,7 @@ export const PvpPlayPage: React.FC = () => {
     fetchLivePvpGame(gameId)
       .then((snap) => {
         if (!cancelled) {
-          applyIncomingSnapshot(snap, false);
+          applyIncomingSnapshot(snap, "snapshot");
         }
       })
       .catch((err) => {
@@ -190,90 +310,16 @@ export const PvpPlayPage: React.FC = () => {
     };
   }, [gameId, applyIncomingSnapshot]);
 
-  // Connect Socket.IO whenever authenticated
-  useEffect(() => {
-    if (!authToken) return;
-
-    const socket = createPvpSocket();
-    socketRef.current = socket;
-
-    socket.on("connect", () => {
-      setIsConnected(true);
-      setMatchError(null);
-      if (gameId) {
-        socket.emit("join_game", { gameId });
-      }
-    });
-
-    socket.on("disconnect", () => {
-      setIsConnected(false);
-    });
-
-    socket.on("connect_error", (err) => {
-      setIsConnected(false);
-      setLobbyError(err.message);
-    });
-
-    socket.on("queue_joined", () => {
-      setIsSearchingQueue(true);
-      setLobbyError(null);
-    });
-
-    socket.on("queue_left", () => {
-      setIsSearchingQueue(false);
-    });
-
-    socket.on("match_found", (snap: PvpGameSnapshot) => {
-      setIsSearchingQueue(false);
-      applyIncomingSnapshot(snap, false);
-      navigate(`/pvp/${snap.gameId}`, { state: location.state });
-    });
-
-    socket.on("game_snapshot", (snap: PvpGameSnapshot) => {
-      applyIncomingSnapshot(snap, false);
-    });
-
-    socket.on("move_accepted", (snap: PvpGameSnapshot) => {
-      applyIncomingSnapshot(snap, true);
-    });
-
-    socket.on("draw_offer", (snap: PvpGameSnapshot) => {
-      applyIncomingSnapshot(snap, false);
-    });
-
-    socket.on("game_finished", (snap: PvpGameSnapshot) => {
-      applyIncomingSnapshot(snap, false);
-    });
-
-    socket.on("move_rejected", (payload: { reason?: string; snapshot?: PvpGameSnapshot }) => {
-      if (payload?.snapshot) {
-        applyIncomingSnapshot(payload.snapshot, false);
-      }
-      if (payload?.reason) {
-        setMatchError(payload.reason);
-      }
-    });
-
-    socket.on("error", (payload: { message?: string }) => {
-      if (payload?.message) {
-        setMatchError(payload.message);
-      }
-    });
-
-    return () => {
-      socket.disconnect();
-      socketRef.current = null;
-    };
-  }, [authToken, gameId, applyIncomingSnapshot, navigate, location.state]);
-
-  // Smooth local clock interpolation anchored to server timestamps
+  // Smooth local clock interpolation anchored to monotonic performance.now() + RTT latency offset
   useEffect(() => {
     if (!snapshot || snapshot.status !== "active" || snapshot.sequenceNo === 0) return;
 
     const interval = setInterval(() => {
       const snap = snapshotRef.current;
       if (!snap || snap.status !== "active" || snap.sequenceNo === 0) return;
-      const elapsed = Math.max(0, Date.now() - snapshotReceivedAtRef.current);
+      const elapsed =
+        Math.max(0, performance.now() - snapshotPerfReceivedAtRef.current) +
+        snapshotTransitLatencyRef.current;
       setDisplayClocks({
         white:
           snap.turn === "w" ? Math.max(0, snap.whiteClockMs - elapsed) : snap.whiteClockMs,
@@ -356,6 +402,7 @@ export const PvpPlayPage: React.FC = () => {
     Boolean(snapshot) &&
     snapshot?.status === "active" &&
     isViewingLatest &&
+    !isSubmittingMove &&
     playerSide !== null &&
     snapshot.turn === playerSide;
 
@@ -363,22 +410,17 @@ export const PvpPlayPage: React.FC = () => {
 
   const sendMoveToServer = useCallback(
     (from: Square, to: Square, promotion?: "q" | "r" | "b" | "n") => {
-      if (!snapshot || !socketRef.current || !isMyTurn) return false;
+      if (!snapshot || !isMyTurn) return false;
       setMatchError(null);
-      socketRef.current.emit("make_move", {
+      return sendMove({
         gameId: snapshot.gameId,
-        clientEventId:
-          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-            ? crypto.randomUUID()
-            : `${snapshot.sequenceNo}_${from}_${to}`,
         expectedSequence: snapshot.sequenceNo,
         from,
         to,
         ...(promotion ? { promotion } : {}),
       });
-      return true;
     },
-    [snapshot, isMyTurn]
+    [snapshot, isMyTurn, sendMove]
   );
 
   const showLegalMovesForSquare = useCallback(
@@ -503,16 +545,12 @@ export const PvpPlayPage: React.FC = () => {
       navigate("/signin");
       return;
     }
-    if (!socketRef.current) return;
     setLobbyError(null);
-    socketRef.current.emit("join_queue", {
-      timeControl: selectedTc,
-      rated,
-    });
+    joinQueue(selectedTc, rated);
   };
 
   const handleLeaveQueue = () => {
-    socketRef.current?.emit("leave_queue");
+    leaveQueue();
     setIsSearchingQueue(false);
   };
 
@@ -529,6 +567,7 @@ export const PvpPlayPage: React.FC = () => {
         rated,
         preferredColor: "random",
       });
+      setShowGameOverModal(false);
       navigate(challenge.invitePath, { state: location.state });
     } catch (err) {
       setLobbyError(err instanceof Error ? err.message : "Failed to create challenge");
@@ -547,8 +586,8 @@ export const PvpPlayPage: React.FC = () => {
     setMatchError(null);
     try {
       const joined = await joinChallengeGame(gameId);
-      applyIncomingSnapshot(joined, false);
-      socketRef.current?.emit("join_game", { gameId });
+      applyIncomingSnapshot(joined, "snapshot");
+      syncCurrentGame(gameId, false);
     } catch (err) {
       setMatchError(err instanceof Error ? err.message : "Failed to accept challenge");
     } finally {
@@ -650,15 +689,32 @@ export const PvpPlayPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 text-xs">
+            {activePresence && activePresence.spectatorCount > 0 && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300 font-semibold">
+                <Users className="h-3 w-3 text-cyan-400" />
+                <span>{activePresence.spectatorCount}</span>
+              </span>
+            )}
+
             {isConnected ? (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold">
                 <Wifi className="h-3 w-3" />
-                <span>Live Connected</span>
+                <span>
+                  Live Connected
+                  {rttMs !== null ? ` • ${rttMs}ms` : ""}
+                </span>
+              </span>
+            ) : connectionStatus === "reconnecting" || connectionStatus === "connecting" ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 font-semibold">
+                <RefreshCw className="h-3 w-3 animate-spin" />
+                <span>
+                  {connectionStatus === "reconnecting" ? "Reconnecting..." : "Connecting..."}
+                </span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400 font-semibold">
                 <WifiOff className="h-3 w-3" />
-                <span>{authToken ? "Connecting..." : "Guest"}</span>
+                <span>{authToken ? "Offline" : "Guest"}</span>
               </span>
             )}
           </div>
@@ -859,6 +915,15 @@ export const PvpPlayPage: React.FC = () => {
                       playerName={topColor === "w" ? snapshot.white.name : snapshot.black.name}
                       rating={topColor === "w" ? snapshot.white.rating : snapshot.black.rating}
                       badgeLabel={playerSide === topColor ? "You" : undefined}
+                      connectionStatus={
+                        snapshot.status === "active" && activePresence
+                          ? (topColor === "w"
+                              ? activePresence.whiteOnline
+                              : activePresence.blackOnline)
+                            ? "online"
+                            : "offline"
+                          : undefined
+                      }
                       capturedPieces={
                         topColor === "w"
                           ? reconstructed.capturedByWhite
@@ -870,6 +935,12 @@ export const PvpPlayPage: React.FC = () => {
                       clockMs={topColor === "w" ? displayClocks.white : displayClocks.black}
                     />
                   </div>
+
+                  {opponentNotice && (
+                    <div className="w-full rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-1.5 text-xs text-amber-200 font-medium text-center">
+                      {opponentNotice}
+                    </div>
+                  )}
 
                   {/* Draw Offer Banner */}
                   {snapshot.status === "active" &&
@@ -883,24 +954,14 @@ export const PvpPlayPage: React.FC = () => {
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() =>
-                              socketRef.current?.emit("respond_draw", {
-                                gameId: snapshot.gameId,
-                                accept: true,
-                              })
-                            }
+                            onClick={() => respondDraw(snapshot.gameId, true)}
                             className="px-2.5 py-1 rounded-lg bg-emerald-500 text-zinc-950 font-bold cursor-pointer"
                           >
                             Accept
                           </button>
                           <button
                             type="button"
-                            onClick={() =>
-                              socketRef.current?.emit("respond_draw", {
-                                gameId: snapshot.gameId,
-                                accept: false,
-                              })
-                            }
+                            onClick={() => respondDraw(snapshot.gameId, false)}
                             className="px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-300 font-bold cursor-pointer"
                           >
                             Decline
@@ -1013,6 +1074,15 @@ export const PvpPlayPage: React.FC = () => {
                       playerName={bottomColor === "w" ? snapshot.white.name : snapshot.black.name}
                       rating={bottomColor === "w" ? snapshot.white.rating : snapshot.black.rating}
                       badgeLabel={playerSide === bottomColor ? "You" : undefined}
+                      connectionStatus={
+                        snapshot.status === "active" && activePresence
+                          ? (bottomColor === "w"
+                              ? activePresence.whiteOnline
+                              : activePresence.blackOnline)
+                            ? "online"
+                            : "offline"
+                          : undefined
+                      }
                       capturedPieces={
                         bottomColor === "w"
                           ? reconstructed.capturedByWhite
@@ -1051,9 +1121,7 @@ export const PvpPlayPage: React.FC = () => {
                       }
                       onExportPgn={() => navigate(`/games/${snapshot.gameId}`)}
                       onShare={() => void navigator.clipboard?.writeText(window.location.href)}
-                      onResign={() =>
-                        socketRef.current?.emit("resign", { gameId: snapshot.gameId })
-                      }
+                      onResign={() => resign(snapshot.gameId)}
                     />
                   </div>
                 </div>
@@ -1077,9 +1145,7 @@ export const PvpPlayPage: React.FC = () => {
                     <button
                       type="button"
                       disabled={snapshot.drawOfferBy === playerSide}
-                      onClick={() =>
-                        socketRef.current?.emit("offer_draw", { gameId: snapshot.gameId })
-                      }
+                      onClick={() => offerDraw(snapshot.gameId)}
                       className="w-full py-2 px-3 rounded-xl border border-zinc-800 bg-[#0c101a] hover:bg-zinc-900 text-xs font-semibold text-zinc-300 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <Handshake className="h-3.5 w-3.5 text-cyan-400" />

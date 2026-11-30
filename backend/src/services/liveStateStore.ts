@@ -57,6 +57,7 @@ export interface LiveStateStore {
   setUserActiveGameId(userId: string, gameId: string, ttlSeconds?: number): Promise<void>;
   clearUserActiveGameId(userId: string): Promise<void>;
   enqueueMatchTicket(ticket: MatchTicket): Promise<void>;
+  getMatchTicket(userId: string): Promise<MatchTicket | null>;
   findAndClaimOpponent(ticket: MatchTicket): Promise<MatchTicket | null>;
   cancelMatchTicket(userId: string): Promise<void>;
   close(): Promise<void>;
@@ -150,6 +151,16 @@ class InMemoryLiveStateStore implements LiveStateStore {
 
   async enqueueMatchTicket(ticket: MatchTicket): Promise<void> {
     this.ticketsByUser.set(ticket.userId, ticket);
+  }
+
+  async getMatchTicket(userId: string): Promise<MatchTicket | null> {
+    const ticket = this.ticketsByUser.get(userId);
+    if (!ticket) return null;
+    if (Date.now() - ticket.enqueuedAtMs > MATCH_TICKET_TTL_MS) {
+      this.ticketsByUser.delete(userId);
+      return null;
+    }
+    return structuredClone(ticket);
   }
 
   async findAndClaimOpponent(ticket: MatchTicket): Promise<MatchTicket | null> {
@@ -312,6 +323,16 @@ class RedisLiveStateStore implements LiveStateStore {
     const qKey = this.queueKey(ticket.timeControl, ticket.rated);
     await this.redis.set(this.userTicketKey(ticket.userId), JSON.stringify(ticket), "EX", 600);
     await this.redis.zadd(qKey, String(ticket.rating), ticket.userId);
+  }
+
+  async getMatchTicket(userId: string): Promise<MatchTicket | null> {
+    const raw = await this.redis.get(this.userTicketKey(userId));
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as MatchTicket;
+    } catch {
+      return null;
+    }
   }
 
   async findAndClaimOpponent(ticket: MatchTicket): Promise<MatchTicket | null> {

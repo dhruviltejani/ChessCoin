@@ -11,7 +11,11 @@ import {
   leaveMatchmaking,
   PvpServiceError,
 } from "../services/pvpService.js";
-import { broadcastGameSnapshot } from "../realtime/socketServer.js";
+import {
+  broadcastGameSnapshot,
+  broadcastMatchFound,
+  broadcastToUser,
+} from "../realtime/socketServer.js";
 
 function handlePvpError(res: Response, error: unknown, fallback: string) {
   if (error instanceof PvpServiceError) {
@@ -77,6 +81,16 @@ export const enqueueMatchmakingRest = async (
     }
 
     const result = await joinMatchmaking(userId, parsed.data);
+    if (result.status === "matched") {
+      void broadcastMatchFound(result.game);
+    } else if (result.status === "queued") {
+      void broadcastToUser(userId, "queue_joined", {
+        ticketId: result.ticket.ticketId,
+        timeControl: result.ticket.timeControl,
+        timeClass: result.ticket.timeClass,
+        rated: result.ticket.rated,
+      });
+    }
     res.status(200).json({ success: true, ...result });
   } catch (error) {
     handlePvpError(res, error, "Failed to enter matchmaking");
@@ -94,6 +108,7 @@ export const cancelMatchmakingRest = async (
       return;
     }
     await leaveMatchmaking(userId);
+    void broadcastToUser(userId, "queue_left", { success: true });
     res.status(200).json({ success: true });
   } catch (error) {
     handlePvpError(res, error, "Failed to leave matchmaking");
@@ -135,7 +150,13 @@ export const acceptOpenChallenge = async (
     }
     const gameId = String(req.params.id || "");
     const game = await joinChallengeGame(userId, gameId);
-    broadcastGameSnapshot(game.gameId, game);
+    await broadcastGameSnapshot(game.gameId, game);
+    if (game.white.userId) {
+      void broadcastToUser(game.white.userId, "active_game", game);
+    }
+    if (game.black.userId) {
+      void broadcastToUser(game.black.userId, "active_game", game);
+    }
     res.status(200).json({ success: true, game });
   } catch (error) {
     handlePvpError(res, error, "Failed to join challenge");
