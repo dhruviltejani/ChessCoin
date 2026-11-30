@@ -39,20 +39,20 @@ export const BotAvatar: React.FC<BotAvatarProps> = ({
   return (
     <div className="relative shrink-0">
       <div
-        className={`${SIZE_CLASSES[size]} bg-gradient-to-br ${bot.avatarGradient} flex items-center justify-center font-black text-white shadow-lg ring-1 ${bot.ringColor} select-none`}
+        className={`${SIZE_CLASSES[size]} bg-[#111624] bg-gradient-to-br ${bot.avatarGradient} flex items-center justify-center font-black ${bot.badgeTextClass} shadow-lg ring-1 ${bot.ringColor} select-none`}
       >
         <span>{bot.initials}</span>
       </div>
 
       {/* Tier corner emblem */}
       {size !== "xs" && (
-        <span className="absolute -bottom-1 -right-1 rounded-full bg-[#0c101a] p-0.5 border border-zinc-700/80 shadow">
+        <span className="absolute -bottom-1 -right-1 rounded-full bg-[#0c101a] p-0.5 border border-zinc-800 shadow">
           <TierIcon
             className={`${ICON_SIZE_CLASSES[size]} ${
               bot.tier === "beginner"
                 ? "text-rose-400"
                 : bot.tier === "intermediate"
-                ? "text-purple-400"
+                ? "text-emerald-400"
                 : bot.tier === "advanced"
                 ? "text-cyan-400"
                 : "text-amber-400"
