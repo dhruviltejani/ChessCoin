@@ -1,3 +1,4 @@
+-- Up Migration
 -- Phase 1: Games, Read-Optimized Player History, Cached Analysis & Event Log
 
 CREATE TABLE IF NOT EXISTS games (
@@ -112,3 +113,9 @@ CREATE TABLE IF NOT EXISTS game_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_game_events_game_id ON game_events (game_id);
+
+-- Down Migration
+DROP TABLE IF EXISTS game_events;
+DROP TABLE IF EXISTS game_analysis;
+DROP TABLE IF EXISTS player_games;
+DROP TABLE IF EXISTS games;
