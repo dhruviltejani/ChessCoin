@@ -13,6 +13,7 @@ interface ColorSelectorProps {
   value: ColorChoice;
   onChange: (choice: ColorChoice) => void;
   showLabel?: boolean;
+  fullWidth?: boolean;
   className?: string;
   buttonRadiusClass?: string;
 }
@@ -22,12 +23,17 @@ export const ColorSelector: React.FC<ColorSelectorProps> = ({
   value,
   onChange,
   showLabel = false,
+  fullWidth = false,
   className = "",
   buttonRadiusClass = "rounded-xl",
 }) => {
   return (
-    <div className={`inline-flex items-center gap-1 ${className}`}>
-      {showLabel && (
+    <div
+      className={`${
+        fullWidth ? "grid grid-cols-3 w-full" : "inline-flex items-center"
+      } gap-1 ${className}`}
+    >
+      {showLabel && !fullWidth && (
         <span className="text-[10px] font-bold text-zinc-400 px-2.5 uppercase tracking-wider">
           Play As
         </span>
@@ -39,10 +45,10 @@ export const ColorSelector: React.FC<ColorSelectorProps> = ({
             key={opt.value}
             type="button"
             onClick={() => onChange(opt.value)}
-            className={`px-3 py-1.5 ${buttonRadiusClass} text-xs transition cursor-pointer flex items-center gap-1.5 ${
+            className={`px-3 py-2 ${buttonRadiusClass} text-xs transition cursor-pointer flex items-center justify-center gap-1.5 ${
               isActive
-                ? "bg-[#00bcd4] text-zinc-950 font-bold shadow-md shadow-cyan-500/20"
-                : "text-zinc-400 hover:text-white hover:bg-zinc-800/50 font-semibold"
+                ? "bg-[#00bcd4] text-zinc-950 font-bold shadow-[0_0_16px_rgba(0,188,212,0.28)]"
+                : "text-zinc-400 hover:text-white hover:bg-white/[0.04] font-semibold"
             }`}
           >
             {opt.value === "w" && (

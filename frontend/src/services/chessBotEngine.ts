@@ -135,27 +135,41 @@ class ChessBotEngine {
   private activeLineHandler: ((line: string) => void) | null = null;
   private readyResolvers: (() => void)[] = [];
 
+  private usingWasm = true;
+
   constructor() {
-    this.initWorker();
+    this.initWorker("/stockfish.wasm.js", true);
   }
 
-  private initWorker() {
+  private initWorker(scriptPath: string, isWasm: boolean) {
     if (typeof window === "undefined") {
       this.fallbackEnabled = true;
       return;
     }
 
     try {
-      this.worker = new Worker("/stockfish.js");
+      this.usingWasm = isWasm;
+      this.isReady = false;
+      this.worker = new Worker(scriptPath);
       this.worker.onmessage = (e) => this.handleMessage(e.data);
       this.worker.onerror = () => {
-        this.fallbackEnabled = true;
+        if (this.usingWasm) {
+          this.worker?.terminate();
+          this.initWorker("/stockfish.js", false);
+        } else {
+          this.fallbackEnabled = true;
+        }
       };
       this.send("uci");
+      this.send("setoption name Hash value 16");
       this.send("isready");
       this.send("ucinewgame");
     } catch {
-      this.fallbackEnabled = true;
+      if (isWasm) {
+        this.initWorker("/stockfish.js", false);
+      } else {
+        this.fallbackEnabled = true;
+      }
     }
   }
 

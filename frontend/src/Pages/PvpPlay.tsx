@@ -666,7 +666,7 @@ export const PvpPlayPage: React.FC = () => {
 
         {/* LOBBY VIEW (/pvp) */}
         {!gameId ? (
-          <div className="flex-1 p-4 sm:p-8 max-w-4xl w-full mx-auto space-y-6">
+          <div className="flex-1 p-4 sm:p-5 lg:px-6 lg:py-6 max-w-[1280px] w-full space-y-6">
             {!authToken && (
               <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 flex items-center justify-between gap-4">
                 <p className="text-xs sm:text-sm text-amber-200">

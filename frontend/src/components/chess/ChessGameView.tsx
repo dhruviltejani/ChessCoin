@@ -13,6 +13,7 @@ import BotSelectorModal from "./BotSelectorModal";
 import {
   stockfish,
   classifyMove,
+  calculateGameAccuracy,
   type StockfishEvaluation,
   type EvaluatedMove,
 } from "../../services/stockfishService";
@@ -84,6 +85,8 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
   const savedClientKeysRef = useRef<Set<string>>(new Set());
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "guest" | "error">("idle");
   const [savedGameId, setSavedGameId] = useState<string | null>(replayGame?.id ?? null);
+  const savedGameIdRef = useRef<string | null>(replayGame?.id ?? null);
+  const queuedAnalysisKeysRef = useRef<Set<string>>(new Set());
   const [showGameOverModal, setShowGameOverModal] = useState<boolean>(false);
 
   useEffect(() => {
@@ -138,7 +141,16 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
   const [historyFens, setHistoryFens] = useState<string[]>(
     () => initialReplayState?.fens ?? [new Chess().fen()]
   );
-  const replayAnalyzedRef = useRef<boolean>(Boolean(replayGame?.analysis));
+  const hasDeepCachedAnalysis = Boolean(
+    replayGame?.analysis &&
+      (replayGame.analysis.engineDepth ?? 0) >= 12 &&
+      (replayGame.analysis.moveEvaluations?.length ?? 0) > 0
+  );
+  const replayAnalyzedRef = useRef<boolean>(hasDeepCachedAnalysis);
+  const currentMoveIndexRef = useRef<number>(currentMoveIndex);
+  useEffect(() => {
+    currentMoveIndexRef.current = currentMoveIndex;
+  }, [currentMoveIndex]);
 
   // 3. Stockfish Engine Evaluations (0 = equal 50%)
   const [currentEval, setCurrentEval] = useState<StockfishEvaluation>(() => {
@@ -238,13 +250,14 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
         resignedBy: params.resignedBy,
         whiteAccuracy: isAnalysisOn ? (params.whiteAcc ?? whiteAccuracy) : null,
         blackAccuracy: isAnalysisOn ? (params.blackAcc ?? blackAccuracy) : null,
-        engineDepth: isAnalysisOn ? 8 : undefined,
+        engineDepth: isAnalysisOn ? 13 : undefined,
         moveEvaluations: isAnalysisOn && params.moves.length > 0 ? params.moves : undefined,
         startedAt: startedAtRef.current,
       };
 
       saveCompletedGame(payload)
         .then((saved) => {
+          savedGameIdRef.current = saved.id;
           setSavedGameId(saved.id);
           setSaveStatus("saved");
         })
@@ -269,6 +282,8 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       lastMoveAtRef.current = Date.now();
       moveTimestampsMsRef.current = [];
       setSaveStatus("idle");
+      savedGameIdRef.current = null;
+      queuedAnalysisKeysRef.current.clear();
       setSavedGameId(null);
       setShowGameOverModal(false);
 
@@ -396,6 +411,110 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     return count;
   }, [historyFens, currentMoveIndex]);
 
+  const scheduleLiveMoveAnalysis = useCallback(
+    (
+      moveIdx: number,
+      mv: EvaluatedMove,
+      fenBefore: string,
+      activeGen: number,
+      isCapture: boolean,
+      isCheck: boolean,
+      isCheckmate: boolean
+    ) => {
+      const key = `${activeGen}:${mv.ply}`;
+      if (queuedAnalysisKeysRef.current.has(key)) return;
+      queuedAnalysisKeysRef.current.add(key);
+
+      const promoMatch = mv.san.match(/=([QRBN])/i);
+      const playedUci = `${mv.from}${mv.to}${promoMatch?.[1]?.toLowerCase() ?? ""}`;
+
+      void stockfish
+        .evaluateMoveTransition(fenBefore, mv.fen, 13)
+        .then(({ evalBefore, evalAfter }) => {
+          if (gameGenerationRef.current !== activeGen) return;
+
+          const accurateClassification = classifyMove(
+            mv.ply,
+            mv.san,
+            mv.color,
+            evalBefore,
+            evalAfter,
+            isCapture,
+            isCheck,
+            isCheckmate,
+            {
+              fenBefore,
+              fenAfter: mv.fen,
+              playedUci,
+            }
+          );
+
+          if (selectedBot && accurateClassification.classification === "blunder") {
+            if (mv.color === playerColor) {
+              setBotDialogue(pickRandomDialogue(selectedBot.dialogue.onBlunderByPlayer));
+            } else {
+              setBotDialogue(pickRandomDialogue(selectedBot.dialogue.onBotBlunder));
+            }
+          }
+
+          setMoveHistory((prevHistory) => {
+            if (!prevHistory[moveIdx]) return prevHistory;
+            const updated = [...prevHistory];
+            updated[moveIdx] = {
+              ...updated[moveIdx],
+              evalBefore,
+              evalAfter,
+              classification: accurateClassification.classification,
+              accuracy: accurateClassification.accuracy,
+            };
+
+            const nextWhiteAcc = calculateGameAccuracy(updated, "w");
+            const nextBlackAcc = calculateGameAccuracy(updated, "b");
+            setWhiteAccuracy(nextWhiteAcc);
+            setBlackAccuracy(nextBlackAcc);
+
+            if (currentMoveIndexRef.current === moveIdx) {
+              setCurrentEval(evalAfter);
+            }
+
+            const persistedId = savedGameIdRef.current;
+            const allAnalyzed = updated.every((m) => (m.evalAfter.depth ?? 0) >= 10);
+            if (persistedId && allAnalyzed && getAuthToken()) {
+              saveGameAnalysisApi(persistedId, {
+                engineDepth: 13,
+                whiteAccuracy: nextWhiteAcc,
+                blackAccuracy: nextBlackAcc,
+                moveEvaluations: updated,
+              }).catch(() => {
+                // Ignore background analysis sync error
+              });
+            }
+
+            return updated;
+          });
+        })
+        .catch(() => {
+          queuedAnalysisKeysRef.current.delete(key);
+        });
+    },
+    [selectedBot, playerColor]
+  );
+
+  // When Analysis is toggled ON mid-game or post-game, evaluate any unanalyzed moves
+  useEffect(() => {
+    if (isReplayMode || !isAnalysisOn || moveHistory.length === 0) return;
+    const activeGen = gameGenerationRef.current;
+    moveHistory.forEach((mv, idx) => {
+      const fenBefore = historyFens[idx];
+      if (!fenBefore) return;
+      if ((mv.evalAfter.depth ?? 0) >= 12) return;
+      const isCapture = mv.san.includes("x");
+      const isCheck = mv.san.includes("+") || mv.san.includes("#");
+      const isCheckmate = mv.san.includes("#");
+      scheduleLiveMoveAnalysis(idx, mv, fenBefore, activeGen, isCapture, isCheck, isCheckmate);
+    });
+  }, [isAnalysisOn, isReplayMode, moveHistory, historyFens, scheduleLiveMoveAnalysis]);
+
   // Execute a chess move (INSTANT 0ms RESPONSIVENESS like Chess.com, with background Stockfish eval)
   const makeMove = useCallback(
     (moveObj: { from: Square; to: Square; promotion?: string }) => {
@@ -408,6 +527,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
 
       // Clone full game history so threefold repetition, 50-move rule, and PGN remain intact
       const newGame = rebuildGameFromHistory(moveHistory, moveHistory.length - 1);
+      const fenBefore = newGame.fen();
       try {
         const result = newGame.move(moveObj);
         if (!result) return false;
@@ -419,6 +539,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
         const isCheckmate = newGame.isCheckmate();
         const isThreefoldRepetition = newGame.isThreefoldRepetition();
         const isDraw = newGame.isDraw();
+        const playedUci = `${moveObj.from}${moveObj.to}${result.promotion || ""}`;
 
         // 1. Play sound immediately
         if (isDraw && !isCheckmate) {
@@ -447,7 +568,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
         setSelectedSquare(null);
         setLegalMoves([]);
 
-        // Temporary initial classification before engine evaluation resolves
+        // Temporary initial classification before deep Stockfish evaluation resolves
         const initialClassification = classifyMove(
           moveHistory.length + 1,
           result.san,
@@ -456,7 +577,8 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
           prevEval,
           isCapture,
           isCheck,
-          isCheckmate
+          isCheckmate,
+          { fenBefore, fenAfter: newFen, playedUci }
         );
 
         const newEvaluatedMove: EvaluatedMove = {
@@ -542,62 +664,17 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
           }
         }
 
-        // 5. Evaluate with Stockfish IN THE BACKGROUND ONLY when Analysis is ON!
+        // 5. Deep Stockfish WASM evaluation when Analysis is ON
         if (isAnalysisOn) {
-          const activeGen = gameGenerationRef.current;
-          setTimeout(() => {
-            if (gameGenerationRef.current !== activeGen) return;
-            stockfish.evaluatePosition(newFen, 8).then((nextEval) => {
-              if (gameGenerationRef.current !== activeGen) return;
-              setCurrentEval(nextEval);
-
-              const accurateClassification = classifyMove(
-                newEvaluatedMove.ply,
-                newEvaluatedMove.san,
-                color,
-                prevEval,
-                nextEval,
-                isCapture,
-                isCheck,
-                isCheckmate
-              );
-
-              if (selectedBot && accurateClassification.classification === "blunder") {
-                if (color === playerColor) {
-                  setBotDialogue(pickRandomDialogue(selectedBot.dialogue.onBlunderByPlayer));
-                } else {
-                  setBotDialogue(pickRandomDialogue(selectedBot.dialogue.onBotBlunder));
-                }
-              }
-
-              setMoveHistory((prevHistory) => {
-                if (!prevHistory[moveIdx]) return prevHistory;
-                const updated = [...prevHistory];
-                updated[moveIdx] = {
-                  ...updated[moveIdx],
-                  evalAfter: nextEval,
-                  classification: accurateClassification.classification,
-                  accuracy: accurateClassification.accuracy,
-                };
-
-                // Recalculate average accuracy
-                const whiteMoves = updated.filter((m) => m.color === "w");
-                const blackMoves = updated.filter((m) => m.color === "b");
-                if (whiteMoves.length > 0) {
-                  const avgW =
-                    whiteMoves.reduce((acc, m) => acc + m.accuracy, 0) / whiteMoves.length;
-                  setWhiteAccuracy(Math.round(avgW * 10) / 10);
-                }
-                if (blackMoves.length > 0) {
-                  const avgB =
-                    blackMoves.reduce((acc, m) => acc + m.accuracy, 0) / blackMoves.length;
-                  setBlackAccuracy(Math.round(avgB * 10) / 10);
-                }
-
-                return updated;
-              });
-            });
-          }, 240);
+          scheduleLiveMoveAnalysis(
+            moveIdx,
+            newEvaluatedMove,
+            fenBefore,
+            gameGenerationRef.current,
+            isCapture,
+            isCheck,
+            isCheckmate
+          );
         }
 
         return true;
@@ -615,8 +692,8 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       rebuildGameFromHistory,
       selectedBot,
       botColor,
-      playerColor,
       persistFinishedGame,
+      scheduleLiveMoveAnalysis,
     ]
   );
 
@@ -652,73 +729,82 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     };
   }, [isReplayMode, selectedBot, isGameOver, isViewingCurrent, game, botColor, moveHistory, makeMove]);
 
-  // Run full-game Stockfish analysis during replay if not cached yet
+  // Run full-game Stockfish depth-13 analysis during replay if not deeply cached yet
   useEffect(() => {
     if (!isReplayMode || !replayGame || !isAnalysisOn || replayAnalyzedRef.current) return;
-    if (moveHistory.length === 0) return;
+    const sourceMoves = initialReplayState?.moves;
+    if (!sourceMoves || sourceMoves.length === 0) return;
 
     let cancelled = false;
     replayAnalyzedRef.current = true;
 
     const analyzeReplay = async () => {
-      const updated = [...moveHistory];
-      let prevEval: StockfishEvaluation = { cp: 0 };
+      const updated = sourceMoves.map((m) => ({ ...m }));
+      let fenBefore = replayGame.initialFen || new Chess().fen();
 
       for (let i = 0; i < updated.length; i++) {
         if (cancelled) return;
         const mv = updated[i];
-        const nextEval = await stockfish.evaluatePosition(mv.fen, 8);
+        const { evalBefore, evalAfter } = await stockfish.evaluateMoveTransition(
+          fenBefore,
+          mv.fen,
+          13
+        );
         if (cancelled) return;
 
         const isCapture = mv.san.includes("x");
         const isCheck = mv.san.includes("+") || mv.san.includes("#");
         const isCheckmate = mv.san.includes("#");
+        const promoMatch = mv.san.match(/=([QRBN])/i);
+        const playedUci = `${mv.from}${mv.to}${promoMatch?.[1]?.toLowerCase() ?? ""}`;
+
         const classified = classifyMove(
           mv.ply,
           mv.san,
           mv.color,
-          prevEval,
-          nextEval,
+          evalBefore,
+          evalAfter,
           isCapture,
           isCheck,
-          isCheckmate
+          isCheckmate,
+          { fenBefore, fenAfter: mv.fen, playedUci }
         );
 
         updated[i] = {
           ...mv,
-          evalBefore: prevEval,
-          evalAfter: nextEval,
+          evalBefore,
+          evalAfter,
           classification: classified.classification,
           accuracy: classified.accuracy,
         };
-        prevEval = nextEval;
+        fenBefore = mv.fen;
+
+        // Progressive UI update so user sees live eval/classification progress
+        setMoveHistory([...updated]);
+        setWhiteAccuracy(calculateGameAccuracy(updated, "w"));
+        setBlackAccuracy(calculateGameAccuracy(updated, "b"));
+        if (currentMoveIndexRef.current === i) {
+          setCurrentEval(evalAfter);
+        }
       }
 
       if (cancelled) return;
 
-      const whiteMoves = updated.filter((m) => m.color === "w");
-      const blackMoves = updated.filter((m) => m.color === "b");
-      const nextWhiteAcc =
-        whiteMoves.length > 0
-          ? Math.round((whiteMoves.reduce((s, m) => s + m.accuracy, 0) / whiteMoves.length) * 10) / 10
-          : 100;
-      const nextBlackAcc =
-        blackMoves.length > 0
-          ? Math.round((blackMoves.reduce((s, m) => s + m.accuracy, 0) / blackMoves.length) * 10) / 10
-          : 100;
+      const nextWhiteAcc = calculateGameAccuracy(updated, "w");
+      const nextBlackAcc = calculateGameAccuracy(updated, "b");
 
       setMoveHistory(updated);
       setWhiteAccuracy(nextWhiteAcc);
       setBlackAccuracy(nextBlackAcc);
-      if (updated[currentMoveIndex]) {
-        setCurrentEval(updated[currentMoveIndex].evalAfter);
+      if (updated[currentMoveIndexRef.current]) {
+        setCurrentEval(updated[currentMoveIndexRef.current].evalAfter);
       } else if (updated.length > 0) {
         setCurrentEval(updated[updated.length - 1].evalAfter);
       }
 
       if (getAuthToken()) {
         saveGameAnalysisApi(replayGame.id, {
-          engineDepth: 8,
+          engineDepth: 13,
           whiteAccuracy: nextWhiteAcc,
           blackAccuracy: nextBlackAcc,
           moveEvaluations: updated,
@@ -733,7 +819,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isReplayMode, replayGame, isAnalysisOn, moveHistory, currentMoveIndex]);
+  }, [isReplayMode, replayGame, isAnalysisOn, initialReplayState]);
 
   // Check if moving from -> to is a legal pawn promotion
   const isPromotionMove = useCallback(
