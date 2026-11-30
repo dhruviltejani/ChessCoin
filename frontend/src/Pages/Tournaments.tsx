@@ -19,6 +19,7 @@ import {
   Zap,
 } from "lucide-react";
 import Sidebar from "../components/Sidebar/Sidebar";
+import { useCurrentPlayer } from "../hooks/useAuth";
 
 // --- SUB-COMPONENTS & SPARKLINE ---
 
@@ -105,25 +106,9 @@ export const Tournaments: React.FC = () => {
     }
   }, [notification]);
 
-  // Extract user details from location state or default
-  const state = location.state as {
-    user?: { displayName?: string; handle?: string; email?: string; avatarUrl?: string };
-    displayName?: string;
-    registeredHandle?: string;
-  } | null;
-
-  const displayName =
-    state?.user?.displayName || state?.displayName || "Dhruvil";
-  const rawHandle =
-    state?.user?.handle || state?.registeredHandle || "dhruvil";
-  const handle = rawHandle.startsWith("@") ? rawHandle : `@${rawHandle}`;
-  const avatarUrl = state?.user?.avatarUrl;
-
-  const user = {
-    name: displayName,
-    handle,
-    avatarUrl,
-  };
+  // Extract signed-in player details
+  const { player } = useCurrentPlayer(location.state);
+  const { displayName, user } = player;
 
   const handleRegister = (tourneyName: string, feeStr: string) => {
     if (registeredTournaments.includes(tourneyName)) {

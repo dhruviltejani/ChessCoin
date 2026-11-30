@@ -8,13 +8,17 @@ export const PRESET_TIME_CONTROLS: Record<
   { timeControl: string; timeClass: TimeClass; baseTimeMs: number; incrementMs: number }
 > = {
   "60+0": { timeControl: "60+0", timeClass: "bullet", baseTimeMs: 60_000, incrementMs: 0 },
+  "60+1": { timeControl: "60+1", timeClass: "bullet", baseTimeMs: 60_000, incrementMs: 1_000 },
   "120+1": { timeControl: "120+1", timeClass: "bullet", baseTimeMs: 120_000, incrementMs: 1_000 },
   "180+0": { timeControl: "180+0", timeClass: "blitz", baseTimeMs: 180_000, incrementMs: 0 },
   "180+2": { timeControl: "180+2", timeClass: "blitz", baseTimeMs: 180_000, incrementMs: 2_000 },
   "300+0": { timeControl: "300+0", timeClass: "blitz", baseTimeMs: 300_000, incrementMs: 0 },
   "600+0": { timeControl: "600+0", timeClass: "rapid", baseTimeMs: 600_000, incrementMs: 0 },
+  "600+5": { timeControl: "600+5", timeClass: "rapid", baseTimeMs: 600_000, incrementMs: 5_000 },
   "900+10": { timeControl: "900+10", timeClass: "rapid", baseTimeMs: 900_000, incrementMs: 10_000 },
   "1800+0": { timeControl: "1800+0", timeClass: "classical", baseTimeMs: 1_800_000, incrementMs: 0 },
+  "2700+45": { timeControl: "2700+45", timeClass: "classical", baseTimeMs: 2_700_000, incrementMs: 45_000 },
+  "3600+0": { timeControl: "3600+0", timeClass: "classical", baseTimeMs: 3_600_000, incrementMs: 0 },
 };
 
 export const joinQueueSchema = z.object({

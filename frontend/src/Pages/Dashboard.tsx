@@ -23,7 +23,7 @@ import {
 import Sidebar from "../components/Sidebar/Sidebar";
 import BotAvatar from "../components/chess/BotAvatar";
 import { CHESS_BOTS } from "../data/chessBots";
-import { getAuthToken, getStoredUser } from "../lib/auth";
+import { useCurrentPlayer } from "../hooks/useAuth";
 import {
   downloadHistoryPgn,
   fetchGameHistory,
@@ -186,6 +186,7 @@ export const Dashboard = () => {
     registeredHandle?: string;
     message?: string;
     activeTab?: string;
+    scrollToHistory?: boolean;
   } | null;
 
   const pathTab = location.pathname.replace(/^\/+/, "").toLowerCase();
@@ -218,19 +219,8 @@ export const Dashboard = () => {
     }
   };
 
-  const storedUser = getStoredUser();
-  const displayName =
-    state?.user?.displayName || state?.displayName || storedUser?.displayName || "Dhruvil";
-  const rawHandle =
-    state?.user?.handle || state?.registeredHandle || storedUser?.handle || "dhruvil";
-  const handle = rawHandle.startsWith("@") ? rawHandle : `@${rawHandle}`;
-  const avatarUrl = state?.user?.avatarUrl || storedUser?.avatarUrl;
-
-  const user = {
-    name: displayName,
-    handle,
-    avatarUrl,
-  };
+  const { player, isAuthenticated } = useCurrentPlayer(location.state);
+  const { displayName, user } = player;
 
   // Real Game History state (cursor pagination + timeClass & monthly archive filters)
   const [historyItems, setHistoryItems] = useState<GameHistoryItem[]>([]);
@@ -244,7 +234,6 @@ export const Dashboard = () => {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [ratings, setRatings] = useState<PlayerRatingsMap | null>(null);
-  const isAuthenticated = Boolean(getAuthToken());
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -295,6 +284,16 @@ export const Dashboard = () => {
       cancelled = true;
     };
   }, [isAuthenticated, selectedMonth, selectedTimeClass, historyFilterKey]);
+
+  useEffect(() => {
+    if (activeTab !== "home") return;
+    if (state?.scrollToHistory || location.hash === "#game-history") {
+      const timer = setTimeout(() => {
+        document.getElementById("game-history")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+      return () => clearTimeout(timer);
+    }
+  }, [activeTab, state?.scrollToHistory, location.hash]);
 
   const handleLoadMoreHistory = async () => {
     if (!nextCursor || isLoadingMore) return;
@@ -499,7 +498,7 @@ export const Dashboard = () => {
                         key={bot.id}
                         type="button"
                         onClick={() =>
-                          navigate("/play", {
+                          navigate("/board", {
                             state: {
                               ...(state || {}),
                               botId: bot.id,
@@ -773,7 +772,7 @@ export const Dashboard = () => {
                 </section>
 
                 {/* 4. GAME HISTORY SECTION */}
-                <section>
+                <section id="game-history">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3">
                     <div className="flex items-center gap-2">
                       <RotateCcw className="h-4 w-4 text-cyan-400" />

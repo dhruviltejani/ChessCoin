@@ -16,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import Sidebar from "../components/Sidebar/Sidebar";
-import { getAuthToken, getStoredUser } from "../lib/auth";
+import { useCurrentPlayer } from "../hooks/useAuth";
 import {
   backfillExplorerIndex,
   fetchExplorerPosition,
@@ -30,25 +30,8 @@ export const ExplorerPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const storedUser = getStoredUser();
-  const authToken = getAuthToken();
-  const state = location.state as {
-    user?: { displayName?: string; handle?: string; avatarUrl?: string };
-    displayName?: string;
-    registeredHandle?: string;
-  } | null;
-
-  const displayName =
-    state?.user?.displayName || state?.displayName || storedUser?.displayName || "Dhruvil";
-  const rawHandle =
-    state?.user?.handle || state?.registeredHandle || storedUser?.handle || "dhruvil";
-  const cleanHandle = rawHandle.replace(/^@/, "");
-  const handle = `@${cleanHandle}`;
-  const user = {
-    name: displayName,
-    handle,
-    avatarUrl: state?.user?.avatarUrl || storedUser?.avatarUrl,
-  };
+  const { player, token: authToken } = useCurrentPlayer(location.state);
+  const { cleanHandle, handle, user } = player;
 
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [fenHistory, setFenHistory] = useState<string[]>(() => [new Chess().fen()]);
