@@ -6,6 +6,7 @@ import {
   BookOpen,
   Bot,
   LayoutGrid,
+  LogOut,
   MessageSquare,
   Play,
   Settings,
@@ -15,6 +16,7 @@ import {
   Users,
 } from "lucide-react";
 import { PawnIcon } from "../ChessIcons";
+import { useAuth } from "../../hooks/useAuth";
 
 export interface NavItem {
   id: string;
@@ -57,14 +59,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeItem,
   defaultActiveItem = "home",
   onItemClick,
-  user = {
-    name: "Dhruvil",
-    handle: "@dhruvil",
-  },
+  user,
   className = "",
 }) => {
   const location = useLocation();
   const navigate = useNavigate();
+  const { user: authUser, logout } = useAuth();
+
+  const resolvedName = authUser?.displayName || user?.name || "Player";
+  const rawHandle = authUser?.handle || user?.handle || "player";
+  const resolvedHandle = rawHandle.startsWith("@") ? rawHandle : `@${rawHandle}`;
+  const resolvedAvatarUrl = authUser?.avatarUrl || user?.avatarUrl;
+
+  const resolvedUser = {
+    name: resolvedName,
+    handle: resolvedHandle,
+    avatarUrl: resolvedAvatarUrl,
+  };
+
+  const handleSignOut = () => {
+    logout();
+    navigate("/signin", {
+      replace: true,
+      state: { message: "You have signed out." },
+    });
+  };
 
   const [internalActive, setInternalActive] = useState(defaultActiveItem);
   const currentPath = location.pathname;
@@ -91,7 +110,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
     const route = target === "home" ? "/dashboard" : `/${target}`;
     if (location.pathname !== route) {
-      navigate(route, { state: location.state ?? { user } });
+      navigate(route, { state: location.state ?? { user: resolvedUser } });
     }
   };
 
@@ -147,26 +166,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* User Profile Card at bottom */}
       <div className="mt-auto pt-3">
-        <div className="p-2.5 rounded-2xl bg-[#111520] border border-zinc-800/80 flex items-center gap-3 shadow-inner">
-          <div className="w-9 h-9 rounded-full bg-[#00bcd4] flex items-center justify-center text-zinc-950 shrink-0 font-bold shadow-sm">
-            {user.avatarUrl ? (
-              <img
-                src={user.avatarUrl}
-                alt={user.name || "User"}
-                className="w-full h-full rounded-full object-cover"
-              />
-            ) : (
-              <User className="h-4 w-4 text-zinc-950 stroke-[2.2]" />
-            )}
+        <div className="p-2.5 rounded-2xl bg-[#111520] border border-zinc-800/80 flex items-center justify-between gap-2.5 shadow-inner">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-full bg-[#00bcd4] flex items-center justify-center text-zinc-950 shrink-0 font-bold shadow-sm">
+              {resolvedAvatarUrl ? (
+                <img
+                  src={resolvedAvatarUrl}
+                  alt={resolvedName}
+                  className="w-full h-full rounded-full object-cover"
+                />
+              ) : (
+                <User className="h-4 w-4 text-zinc-950 stroke-[2.2]" />
+              )}
+            </div>
+            <div className="flex flex-col min-w-0">
+              <span className="text-sm font-semibold text-white truncate leading-tight">
+                {resolvedName}
+              </span>
+              <span className="text-xs text-zinc-400 truncate leading-tight mt-0.5">
+                {resolvedHandle}
+              </span>
+            </div>
           </div>
-          <div className="flex flex-col min-w-0">
-            <span className="text-sm font-semibold text-white truncate leading-tight">
-              {user.name || "Dhruvil"}
-            </span>
-            <span className="text-xs text-zinc-400 truncate leading-tight mt-0.5">
-              {user.handle || "@dhruvil"}
-            </span>
-          </div>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            title="Sign Out"
+            aria-label="Sign Out"
+            className="p-2 rounded-xl text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer shrink-0"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
         </div>
       </div>
     </aside>

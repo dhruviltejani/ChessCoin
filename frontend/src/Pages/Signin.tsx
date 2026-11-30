@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useGoogleLogin } from "@react-oauth/google";
 import { apiFetch } from "../lib/api";
-import { saveAuthSession } from "../lib/auth";
+import { getRedirectPath } from "../lib/auth";
+import { useAuth } from "../hooks/useAuth";
 import {
   AlertCircle,
   AtSign,
@@ -22,7 +23,15 @@ import { signinSchema, type SigninFormData, type SigninFormErrors } from "../lib
 const Signin = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const flashMessage = (location.state as { message?: string } | null)?.message;
+  const { loginWithSession } = useAuth();
+  const locationState = location.state as {
+    message?: string;
+    authNotice?: string;
+    from?: unknown;
+  } | null;
+  const flashMessage = locationState?.message;
+  const authNotice = locationState?.authNotice;
+  const redirectTarget = getRedirectPath(locationState?.from, "/dashboard");
 
   const [formData, setFormData] = useState<SigninFormData>({
     identifier: "",
@@ -106,11 +115,12 @@ const Signin = () => {
 
 
       if (data.token && data.user) {
-        saveAuthSession(data.token, data.user);
+        loginWithSession(data.token, data.user);
       }
 
-      // Successful sign in -> Navigate to Dashboard
-      navigate("/dashboard", {
+      // Successful sign in -> Navigate to intended route or Dashboard
+      navigate(redirectTarget, {
+        replace: true,
         state: {
           user: data.user,
           displayName: data.user.displayName,
@@ -151,10 +161,11 @@ const Signin = () => {
 
       if (!data.isNewUser && data.user) {
         if (data.token) {
-          saveAuthSession(data.token, data.user);
+          loginWithSession(data.token, data.user);
         }
-        // User already has an account -> direct to Dashboard
-        navigate("/dashboard", {
+        // User already has an account -> direct to intended route or Dashboard
+        navigate(redirectTarget, {
+          replace: true,
           state: {
             user: data.user,
             registeredEmail: data.user.email,
@@ -177,6 +188,7 @@ const Signin = () => {
             picture: data.googleProfile?.picture,
           },
           initialAvatarPiece: "bishop",
+          from: locationState?.from,
         },
       });
     } catch (err) {
@@ -268,6 +280,14 @@ const Signin = () => {
               Sign in to access your ratings, leagues, and live tournaments
             </p>
           </div>
+
+          {/* Auth Guard Notice (when redirected from a protected page) */}
+          {!flashMessage && !apiError && authNotice && (
+            <div className="mb-3 flex items-center gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/10 p-2.5 text-xs text-cyan-300 animate-in fade-in duration-200">
+              <Lock className="h-4 w-4 shrink-0 text-cyan-400" />
+              <span>{authNotice}</span>
+            </div>
+          )}
 
           {/* Flash / Navigation Message (e.g., from reset password or signup) */}
           {flashMessage && (
@@ -424,6 +444,7 @@ const Signin = () => {
             <span>Don't have a ChessCoin account?</span>
             <Link
               to="/signup"
+              state={locationState?.from ? { from: locationState.from } : undefined}
               className="font-semibold text-cyan-400 transition hover:text-cyan-300 hover:underline underline-offset-4"
             >
               Sign Up free

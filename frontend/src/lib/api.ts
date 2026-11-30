@@ -1,4 +1,4 @@
-import { getAuthToken } from "./auth";
+import { clearAuthSession, getAuthToken } from "./auth";
 
 const configuredApiUrl = (import.meta.env.VITE_API_URL || "")
   .trim()
@@ -51,27 +51,40 @@ export function getApiUrl(path: string): string {
   return baseUrl ? `${baseUrl}${normalizedPath}` : normalizedPath;
 }
 
+const PUBLIC_AUTH_ENDPOINTS = new Set([
+  "/api/auth/login",
+  "/api/auth/signin",
+  "/api/auth/register",
+  "/api/auth/signup",
+  "/api/auth/google",
+  "/api/auth/forgot-password",
+  "/api/auth/reset-password",
+]);
+
 /**
  * Fetch wrapper that uses VITE_API_URL in production and falls back to
  * localhost:5000 only during local development on loopback when no VITE_API_URL is set.
- * Automatically attaches Bearer JWT when an auth session exists.
+ * Automatically attaches Bearer JWT when an auth session exists and clears stale sessions on 401.
  */
 export async function apiFetch(
   path: string,
   init?: RequestInit
 ): Promise<Response> {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const pathWithoutQuery = normalizedPath.split("?")[0];
   const primaryUrl = getApiUrl(normalizedPath);
 
   const headers = new Headers(init?.headers);
   const token = getAuthToken();
-  if (token && !headers.has("Authorization")) {
+  const hasExplicitAuth = headers.has("Authorization");
+  if (token && !hasExplicitAuth) {
     headers.set("Authorization", `Bearer ${token}`);
   }
   const requestInit: RequestInit = { ...init, headers };
 
+  let response: Response;
   try {
-    return await fetch(primaryUrl, requestInit);
+    response = await fetch(primaryUrl, requestInit);
   } catch (err) {
     const onLoopback =
       typeof window === "undefined" || isLoopbackHost(window.location.hostname);
@@ -81,8 +94,19 @@ export async function apiFetch(
       onLoopback &&
       (err as Error)?.name !== "AbortError"
     ) {
-      return fetch(`http://localhost:5000${normalizedPath}`, requestInit);
+      response = await fetch(`http://localhost:5000${normalizedPath}`, requestInit);
+    } else {
+      throw err;
     }
-    throw err;
   }
+
+  if (
+    response.status === 401 &&
+    (token || hasExplicitAuth) &&
+    !PUBLIC_AUTH_ENDPOINTS.has(pathWithoutQuery)
+  ) {
+    clearAuthSession();
+  }
+
+  return response;
 }
