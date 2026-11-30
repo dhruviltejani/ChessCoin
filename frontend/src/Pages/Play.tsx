@@ -19,7 +19,7 @@ import {
   Zap,
 } from "lucide-react";
 import Sidebar from "../components/Sidebar/Sidebar";
-import { getAuthToken, getStoredUser } from "../lib/auth";
+import { useCurrentPlayer } from "../hooks/useAuth";
 import {
   fetchGameHistory,
   type GameHistoryItem,
@@ -319,26 +319,8 @@ export const PlayPage: React.FC = () => {
   const navigate = useNavigate();
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
-  const state = location.state as {
-    user?: { id?: string; displayName?: string; handle?: string; email?: string; avatarUrl?: string };
-    displayName?: string;
-    registeredHandle?: string;
-  } | null;
-
-  const storedUser = getStoredUser();
-  const authToken = getAuthToken();
-  const displayName =
-    state?.user?.displayName || state?.displayName || storedUser?.displayName || "Dhruvil";
-  const rawHandle =
-    state?.user?.handle || state?.registeredHandle || storedUser?.handle || "dhruvil";
-  const handle = rawHandle.startsWith("@") ? rawHandle : `@${rawHandle}`;
-  const avatarUrl = state?.user?.avatarUrl || storedUser?.avatarUrl;
-
-  const user = {
-    name: displayName,
-    handle,
-    avatarUrl,
-  };
+  const { player, token: authToken } = useCurrentPlayer(location.state);
+  const { displayName, avatarUrl, user } = player;
 
   // Mode and preset selection state (default: Blitz 3 MIN)
   const [activeMode, setActiveMode] = useState<TimeClass>("blitz");

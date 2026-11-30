@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { Menu, X } from "lucide-react";
 import Sidebar from "../components/Sidebar/Sidebar";
 import ChessGameView from "../components/chess/ChessGameView";
-import { getStoredUser } from "../lib/auth";
+import { useCurrentPlayer } from "../hooks/useAuth";
 
 export const PlayBoardPage = () => {
   const location = useLocation();
@@ -19,21 +19,10 @@ export const PlayBoardPage = () => {
     playerColor?: "w" | "b";
   } | null;
 
-  const storedUser = getStoredUser();
-  const displayName =
-    state?.user?.displayName || state?.displayName || storedUser?.displayName || "Dhruvil";
-  const rawHandle =
-    state?.user?.handle || state?.registeredHandle || storedUser?.handle || "dhruvil";
-  const handle = rawHandle.startsWith("@") ? rawHandle : `@${rawHandle}`;
-  const avatarUrl = state?.user?.avatarUrl || storedUser?.avatarUrl;
+  const { player } = useCurrentPlayer(state);
+  const { displayName, user } = player;
   const initialBotId = state?.botId || null;
   const initialPlayerColor = state?.playerColor || "w";
-
-  const user = {
-    name: displayName,
-    handle,
-    avatarUrl,
-  };
 
   const activeNavItem = initialBotId ? "bots" : "play";
 

@@ -1,12 +1,13 @@
 import { useState } from "react";
-import { useLocation, useNavigate, Link } from "react-router-dom";
+import { useLocation, useNavigate, Link, Navigate } from "react-router-dom";
 import { AlertCircle, Loader2, Sparkles, Trophy } from "lucide-react";
 import PlayerHandleInput from "../components/PlayerHandleInput";
 import AvatarSelectionPanel from "../components/AvatarSelectionPanel";
 import { type ChessPieceId, getChessPiece } from "../components/chessPieces";
 import useHandleAvailability from "../hooks/useHandleAvailability";
 import { apiFetch } from "../lib/api";
-import { saveAuthSession } from "../lib/auth";
+import { getRedirectPath } from "../lib/auth";
+import { useAuth } from "../hooks/useAuth";
 
 interface GoogleProfileState {
   googleUser?: {
@@ -17,13 +18,16 @@ interface GoogleProfileState {
     picture?: string;
   };
   initialAvatarPiece?: ChessPieceId;
+  from?: unknown;
 }
 
 const CompleteProfile = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const { loginWithSession } = useAuth();
   const state = (location.state as GoogleProfileState) || {};
   const googleUser = state.googleUser;
+  const redirectTarget = getRedirectPath(state.from, "/dashboard");
 
   const [displayName, setDisplayName] = useState(googleUser?.displayName || "");
   const [displayNameErrors, setDisplayNameErrors] = useState<string[] | undefined>(undefined);
@@ -118,11 +122,12 @@ const CompleteProfile = () => {
       }
 
       if (data.token && data.user) {
-        saveAuthSession(data.token, data.user);
+        loginWithSession(data.token, data.user);
       }
 
-      // Navigate immediately to Dashboard
-      navigate("/dashboard", {
+      // Navigate immediately to intended route or Dashboard
+      navigate(redirectTarget, {
+        replace: true,
         state: {
           user: data.user,
           registeredEmail: data.user.email,
@@ -138,6 +143,10 @@ const CompleteProfile = () => {
       setIsSubmitting(false);
     }
   };
+
+  if (!googleUser?.credential) {
+    return <Navigate to="/signup" replace />;
+  }
 
   return (
     <main className="min-h-screen w-full bg-zinc-950 text-white flex flex-col justify-between overflow-x-hidden overflow-y-auto">

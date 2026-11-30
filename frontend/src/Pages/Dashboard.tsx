@@ -23,7 +23,7 @@ import {
 import Sidebar from "../components/Sidebar/Sidebar";
 import BotAvatar from "../components/chess/BotAvatar";
 import { CHESS_BOTS } from "../data/chessBots";
-import { getAuthToken, getStoredUser } from "../lib/auth";
+import { useCurrentPlayer } from "../hooks/useAuth";
 import {
   downloadHistoryPgn,
   fetchGameHistory,
@@ -219,19 +219,8 @@ export const Dashboard = () => {
     }
   };
 
-  const storedUser = getStoredUser();
-  const displayName =
-    state?.user?.displayName || state?.displayName || storedUser?.displayName || "Dhruvil";
-  const rawHandle =
-    state?.user?.handle || state?.registeredHandle || storedUser?.handle || "dhruvil";
-  const handle = rawHandle.startsWith("@") ? rawHandle : `@${rawHandle}`;
-  const avatarUrl = state?.user?.avatarUrl || storedUser?.avatarUrl;
-
-  const user = {
-    name: displayName,
-    handle,
-    avatarUrl,
-  };
+  const { player, isAuthenticated } = useCurrentPlayer(location.state);
+  const { displayName, user } = player;
 
   // Real Game History state (cursor pagination + timeClass & monthly archive filters)
   const [historyItems, setHistoryItems] = useState<GameHistoryItem[]>([]);
@@ -245,7 +234,6 @@ export const Dashboard = () => {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [ratings, setRatings] = useState<PlayerRatingsMap | null>(null);
-  const isAuthenticated = Boolean(getAuthToken());
 
   useEffect(() => {
     if (!isAuthenticated) return;

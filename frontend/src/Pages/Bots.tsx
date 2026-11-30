@@ -16,7 +16,7 @@ import Sidebar from "../components/Sidebar/Sidebar";
 import BotAvatar from "../components/chess/BotAvatar";
 import ColorSelector, { type ColorChoice } from "../components/chess/ColorSelector";
 import { CHESS_BOTS, type ChessBot } from "../data/chessBots";
-import { getStoredUser } from "../lib/auth";
+import { useCurrentPlayer } from "../hooks/useAuth";
 
 const COLOR_LABELS: Record<ColorChoice, string> = {
   w: "White",
@@ -44,19 +44,8 @@ export const BotsPage: React.FC = () => {
     registeredHandle?: string;
   } | null;
 
-  const storedUser = getStoredUser();
-  const displayName =
-    state?.user?.displayName || state?.displayName || storedUser?.displayName || "Dhruvil";
-  const rawHandle =
-    state?.user?.handle || state?.registeredHandle || storedUser?.handle || "dhruvil";
-  const handle = rawHandle.startsWith("@") ? rawHandle : `@${rawHandle}`;
-  const avatarUrl = state?.user?.avatarUrl || storedUser?.avatarUrl;
-
-  const user = {
-    name: displayName,
-    handle,
-    avatarUrl,
-  };
+  const { player } = useCurrentPlayer(state);
+  const { displayName, avatarUrl, user } = player;
 
   const handleSidebarItemClick = (id: string) => {
     const target = id.toLowerCase();

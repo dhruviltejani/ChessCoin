@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate, useLocation, Link } from "react-router-dom";
 import { useGoogleLogin } from "@react-oauth/google";
 import { apiFetch } from "../lib/api";
-import { saveAuthSession } from "../lib/auth";
+import { getRedirectPath } from "../lib/auth";
+import { useAuth } from "../hooks/useAuth";
 import {
   AlertCircle,
   Eye,
@@ -29,6 +30,10 @@ import CreateAccountButton from "../components/Buttons/CreateAccountButton";
 
 const Signup = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const { loginWithSession } = useAuth();
+  const locationState = location.state as { from?: unknown } | null;
+  const redirectTarget = getRedirectPath(locationState?.from, "/dashboard");
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState<SignupFormErrors>({});
   const [, setHasSubmitted] = useState(false);
@@ -393,11 +398,12 @@ const Signup = () => {
       console.log("Signup successful:", data.user);
 
       if (data.token && data.user) {
-        saveAuthSession(data.token, data.user);
+        loginWithSession(data.token, data.user);
       }
 
-      // Navigate immediately to Dashboard
-      navigate("/dashboard", {
+      // Navigate immediately to intended route or Dashboard
+      navigate(redirectTarget, {
+        replace: true,
         state: {
           user: data.user,
           registeredEmail: data.user.email || formData.email,
@@ -445,10 +451,11 @@ const Signup = () => {
 
       if (!data.isNewUser && data.user) {
         if (data.token) {
-          saveAuthSession(data.token, data.user);
+          loginWithSession(data.token, data.user);
         }
-        // User already has an account, redirect to dashboard
-        navigate("/dashboard", {
+        // User already has an account, redirect to intended route or dashboard
+        navigate(redirectTarget, {
+          replace: true,
           state: {
             user: data.user,
             registeredEmail: data.user.email,
@@ -471,6 +478,7 @@ const Signup = () => {
             picture: data.googleProfile?.picture,
           },
           initialAvatarPiece: formData.avatarPiece,
+          from: locationState?.from,
         },
       });
     } catch (err) {
@@ -731,6 +739,7 @@ const Signup = () => {
               <span>Already have an account ?</span>
               <Link
                 to="/signin"
+                state={locationState?.from ? { from: locationState.from } : undefined}
                 className="font-semibold text-cyan-400 transition hover:text-cyan-300 hover:underline underline-offset-4"
               >
                 Sign In

@@ -28,7 +28,7 @@ import NotationLedger from "../components/chess/NotationLedger";
 import BoardControls from "../components/chess/BoardControls";
 import { chessSound } from "../services/chessSoundService";
 import type { EvaluatedMove } from "../services/stockfishService";
-import { getAuthToken, getStoredUser } from "../lib/auth";
+import { useCurrentPlayer } from "../hooks/useAuth";
 import {
   createChallengeGame,
   fetchActivePvpGame,
@@ -55,25 +55,8 @@ export const PvpPlayPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const storedUser = getStoredUser();
-  const authToken = getAuthToken();
-  const state = location.state as {
-    user?: { id?: string; displayName?: string; handle?: string; avatarUrl?: string };
-    displayName?: string;
-    registeredHandle?: string;
-  } | null;
-
-  const userId = state?.user?.id || storedUser?.id || "";
-  const displayName =
-    state?.user?.displayName || state?.displayName || storedUser?.displayName || "Player";
-  const rawHandle =
-    state?.user?.handle || state?.registeredHandle || storedUser?.handle || "player";
-  const handle = rawHandle.startsWith("@") ? rawHandle : `@${rawHandle}`;
-  const user = {
-    name: displayName,
-    handle,
-    avatarUrl: state?.user?.avatarUrl || storedUser?.avatarUrl,
-  };
+  const { player, token: authToken } = useCurrentPlayer(location.state);
+  const { userId, user } = player;
 
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [isFocusMode, setIsFocusMode] = useState(false);
