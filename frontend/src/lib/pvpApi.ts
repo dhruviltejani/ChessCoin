@@ -1,5 +1,5 @@
 import { io, type Socket } from "socket.io-client";
-import { apiFetch } from "./api";
+import { apiFetch, resolveBackendBaseUrl } from "./api";
 import { getAuthToken } from "./auth";
 import type { TimeClass } from "./gamesApi";
 
@@ -46,21 +46,74 @@ export interface PlayerRatingsMap {
   classical: { rating: number; gamesCount: number; winsCount: number; lossesCount: number; drawsCount: number; provisional: boolean };
 }
 
-function getSocketBaseUrl(): string {
-  const configured = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
-  if (configured) return configured;
-  if (import.meta.env.DEV) return "http://localhost:5000";
-  return typeof window !== "undefined" ? window.location.origin : "";
+export interface GamePresenceSnapshot {
+  gameId: string;
+  whiteOnline: boolean;
+  blackOnline: boolean;
+  whiteDeviceCount: number;
+  blackDeviceCount: number;
+  spectatorCount: number;
+  updatedAtMs: number;
 }
 
-export function createPvpSocket(): Socket {
-  const token = getAuthToken();
+export interface OpponentPresenceEvent {
+  gameId: string;
+  role: "white" | "black";
+  serverNowEpochMs: number;
+  presence: GamePresenceSnapshot;
+}
+
+export interface QueueJoinedPayload {
+  ticketId: string;
+  timeControl: string;
+  timeClass: TimeClass;
+  rated: boolean;
+}
+
+export interface MoveAckResponse {
+  ok: boolean;
+  duplicate?: boolean;
+  finished?: boolean;
+  reason?: string;
+  snapshot?: PvpGameSnapshot;
+}
+
+const DEVICE_STORAGE_KEY = "chesscoin_device_id";
+
+export function getClientDeviceId(): string {
+  if (typeof window === "undefined") return "server";
+  try {
+    const existing = window.sessionStorage.getItem(DEVICE_STORAGE_KEY);
+    if (existing) return existing;
+    const generated =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `dev_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    window.sessionStorage.setItem(DEVICE_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return `dev_${Date.now()}`;
+  }
+}
+
+export function getSocketBaseUrl(): string {
+  return resolveBackendBaseUrl(true);
+}
+
+export function createPvpSocket(tokenOverride?: string | null): Socket {
+  const token = tokenOverride ?? getAuthToken();
   return io(getSocketBaseUrl(), {
-    auth: { token: token || "" },
+    auth: {
+      token: token || "",
+      deviceId: getClientDeviceId(),
+    },
     transports: ["websocket", "polling"],
     reconnection: true,
-    reconnectionAttempts: 10,
+    reconnectionAttempts: Infinity,
     reconnectionDelay: 500,
+    reconnectionDelayMax: 5000,
+    randomizationFactor: 0.3,
+    timeout: 10000,
   });
 }
 

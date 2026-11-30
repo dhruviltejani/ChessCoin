@@ -443,6 +443,10 @@ export async function leaveMatchmaking(userId: string): Promise<void> {
   await liveStateStore.cancelMatchTicket(userId);
 }
 
+export async function getUserMatchTicket(userId: string): Promise<MatchTicket | null> {
+  return liveStateStore.getMatchTicket(userId);
+}
+
 /**
  * Create an open invite challenge link (/pvp/:id) waiting for an opponent to join.
  */
@@ -529,6 +533,15 @@ export async function createChallengeGame(
  * Join an open invite challenge as the missing opponent and activate the live game.
  */
 export async function joinChallengeGame(userId: string, gameId: string): Promise<PvpGameSnapshot> {
+  const existing = await getActiveUserGameSnapshot(userId);
+  if (existing && existing.gameId !== gameId) {
+    throw new PvpServiceError(
+      "You already have an active live game in progress",
+      409,
+      "already_in_game"
+    );
+  }
+
   const client = await pool.connect();
   let whiteUserId = "";
   let blackUserId = "";
@@ -1290,7 +1303,12 @@ export async function respondPvpDraw(
 export async function checkAndFinalizeTimeout(gameId: string): Promise<PvpGameSnapshot | null> {
   return liveStateStore.withGameLock(gameId, async () => {
     const state = await liveStateStore.getLiveGame(gameId);
-    if (!state || state.status !== "active" || state.sequenceNo === 0) {
+    if (!state || state.status !== "active") {
+      await liveStateStore.removeDeadline(gameId);
+      return null;
+    }
+
+    if (state.sequenceNo === 0) {
       return null;
     }
 
@@ -1306,6 +1324,13 @@ export async function checkAndFinalizeTimeout(gameId: string): Promise<PvpGameSn
       state.blackClockMs = 0;
       return finalizePvpGame(state, { result: "1-0", termination: "timeout" });
     }
+
+    // Move occurred concurrently before lock acquisition; keep deadline aligned with active clock
+    const remainingMs =
+      state.turn === "w"
+        ? state.whiteClockMs - elapsed
+        : state.blackClockMs - elapsed;
+    await liveStateStore.setDeadline(gameId, nowMs + Math.max(50, remainingMs));
 
     return null;
   });

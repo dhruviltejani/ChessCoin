@@ -74,7 +74,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ? "explorer"
     : currentPath.startsWith("/bots")
     ? "bots"
-    : currentPath.startsWith("/play")
+    : currentPath.startsWith("/play") || currentPath.startsWith("/pvp")
     ? "play"
     : currentPath.startsWith("/dashboard") || currentPath.startsWith("/home")
     ? "home"

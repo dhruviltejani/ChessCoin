@@ -7,6 +7,7 @@ interface PlayerCardProps {
   playerName?: string;
   rating?: number;
   badgeLabel?: string;
+  connectionStatus?: "online" | "offline";
   bot?: ChessBot | null;
   isThinking?: boolean;
   dialogue?: string | null;
@@ -32,6 +33,7 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
   playerName,
   rating,
   badgeLabel,
+  connectionStatus,
   bot = null,
   isThinking = false,
   dialogue = null,
@@ -95,6 +97,26 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
           {!bot && badgeLabel && (
             <span className="px-1.5 py-0.2 rounded text-[9px] font-bold uppercase tracking-wider bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 shrink-0">
               {badgeLabel}
+            </span>
+          )}
+
+          {!bot && connectionStatus && (
+            <span
+              title={connectionStatus === "online" ? "Connected" : "Disconnected / Reconnecting"}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-semibold border shrink-0 ${
+                connectionStatus === "online"
+                  ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-400"
+                  : "bg-amber-500/10 border-amber-500/30 text-amber-300"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  connectionStatus === "online" ? "bg-emerald-400" : "bg-amber-400 animate-pulse"
+                }`}
+              />
+              <span className="hidden sm:inline">
+                {connectionStatus === "online" ? "Online" : "Offline"}
+              </span>
             </span>
           )}
 

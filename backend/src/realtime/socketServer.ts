@@ -1,4 +1,5 @@
 import type http from "http";
+import crypto from "crypto";
 import { Server as SocketIOServer, type Socket } from "socket.io";
 import { verifyAuthToken } from "../services/tokenService.js";
 import {
@@ -6,11 +7,14 @@ import {
   gameActionSchema,
   joinQueueSchema,
   makeMoveEventSchema,
+  pingClockSchema,
   reconnectSchema,
 } from "../schemas/pvpSchema.js";
 import {
   checkAndFinalizeTimeout,
+  getActiveUserGameSnapshot,
   getPvpGameSnapshot,
+  getUserMatchTicket,
   joinMatchmaking,
   leaveMatchmaking,
   offerPvpDraw,
@@ -21,28 +25,208 @@ import {
   type PvpGameSnapshot,
 } from "../services/pvpService.js";
 import { liveStateStore } from "../services/liveStateStore.js";
+import { realtimePubSub, type RealtimeBroadcastMessage } from "./pubsub.js";
+import {
+  presenceStore,
+  type GamePlayerRole,
+  type GamePresenceSnapshot,
+} from "./presence.js";
 
 interface AuthedSocket extends Socket {
   data: {
     userId: string;
     handle: string;
     email: string;
+    deviceId: string;
+    connectedAtMs: number;
   };
 }
 
+type AckCallback = (response: Record<string, unknown>) => void;
+
+class SocketRateLimiter {
+  private buckets = new Map<string, number[]>();
+
+  allow(bucketKey: string, maxEvents: number, windowMs: number): boolean {
+    const now = Date.now();
+    const existing = this.buckets.get(bucketKey);
+    if (!existing) {
+      this.buckets.set(bucketKey, [now]);
+      return true;
+    }
+
+    const cutoff = now - windowMs;
+    const pruned = existing.filter((ts) => ts > cutoff);
+    if (pruned.length >= maxEvents) {
+      this.buckets.set(bucketKey, pruned);
+      return false;
+    }
+
+    pruned.push(now);
+    this.buckets.set(bucketKey, pruned);
+    return true;
+  }
+
+  clearPrefix(prefix: string): void {
+    for (const key of this.buckets.keys()) {
+      if (key.startsWith(prefix)) {
+        this.buckets.delete(key);
+      }
+    }
+  }
+
+  clearAll(): void {
+    this.buckets.clear();
+  }
+}
+
+const MATCHMAKING_DISCONNECT_GRACE_MS = 2500;
+const CLOCK_SWEEP_INTERVAL_MS = 500;
+
 let ioInstance: SocketIOServer | null = null;
 let deadlineTimer: ReturnType<typeof setInterval> | null = null;
+let unsubscribePubSub: (() => void) | null = null;
+const pendingQueueCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const rateLimiter = new SocketRateLimiter();
+
+function extractPayloadAndAck<T = unknown>(
+  arg1: unknown,
+  arg2?: unknown
+): { payload: T; ack?: AckCallback } {
+  if (typeof arg1 === "function") {
+    return { payload: undefined as T, ack: arg1 as AckCallback };
+  }
+  return {
+    payload: arg1 as T,
+    ack: typeof arg2 === "function" ? (arg2 as AckCallback) : undefined,
+  };
+}
+
+function sendAck(ack: AckCallback | undefined, body: Record<string, unknown>): void {
+  if (!ack) return;
+  try {
+    ack(body);
+  } catch {
+    // Ignore ack delivery failures on disconnected sockets
+  }
+}
+
+function sanitizeDeviceId(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64) return fallback;
+  return trimmed;
+}
+
+function resolvePlayerRole(snapshot: PvpGameSnapshot, userId: string): GamePlayerRole {
+  if (snapshot.white.userId === userId) return "white";
+  if (snapshot.black.userId === userId) return "black";
+  return "spectator";
+}
+
+function clearPendingQueueCleanup(userId: string): void {
+  const existing = pendingQueueCleanupTimers.get(userId);
+  if (existing) {
+    clearTimeout(existing);
+    pendingQueueCleanupTimers.delete(userId);
+  }
+}
+
+function deliverPubSubMessage(io: SocketIOServer, msg: RealtimeBroadcastMessage): void {
+  if (msg.targetType === "global") {
+    io.emit(msg.event, msg.payload);
+    return;
+  }
+
+  if (
+    msg.excludeSocketId &&
+    msg.originInstanceId === realtimePubSub.instanceId
+  ) {
+    io.to(msg.targetId).except(msg.excludeSocketId).emit(msg.event, msg.payload);
+    return;
+  }
+
+  io.to(msg.targetId).emit(msg.event, msg.payload);
+}
 
 export function getSocketServer(): SocketIOServer | null {
   return ioInstance;
 }
 
-export function broadcastGameSnapshot(gameId: string, snapshot: PvpGameSnapshot): void {
-  ioInstance?.to(`game:${gameId}`).emit("game_snapshot", snapshot);
+export async function broadcastToRoom(
+  room: string,
+  event: string,
+  payload: unknown,
+  excludeSocketId?: string
+): Promise<void> {
+  await realtimePubSub.publish({
+    targetType: "room",
+    targetId: room,
+    event,
+    payload,
+    ...(excludeSocketId ? { excludeSocketId } : {}),
+  });
 }
 
-export function broadcastGameFinished(gameId: string, snapshot: PvpGameSnapshot): void {
-  ioInstance?.to(`game:${gameId}`).emit("game_finished", snapshot);
+export async function broadcastToUser(
+  userId: string,
+  event: string,
+  payload: unknown,
+  excludeSocketId?: string
+): Promise<void> {
+  await realtimePubSub.publish({
+    targetType: "user",
+    targetId: `user:${userId}`,
+    event,
+    payload,
+    ...(excludeSocketId ? { excludeSocketId } : {}),
+  });
+}
+
+export async function broadcastGameSnapshot(
+  gameId: string,
+  snapshot: PvpGameSnapshot
+): Promise<void> {
+  await broadcastToRoom(`game:${gameId}`, "game_snapshot", snapshot);
+}
+
+export async function broadcastGameFinished(
+  gameId: string,
+  snapshot: PvpGameSnapshot
+): Promise<void> {
+  await broadcastToRoom(`game:${gameId}`, "game_finished", snapshot);
+
+  const clearedPayload = { gameId, serverNowEpochMs: Date.now() };
+  const userNotifies: Promise<void>[] = [];
+  if (snapshot.white.userId) {
+    userNotifies.push(
+      broadcastToUser(snapshot.white.userId, "active_game_cleared", clearedPayload)
+    );
+  }
+  if (snapshot.black.userId) {
+    userNotifies.push(
+      broadcastToUser(snapshot.black.userId, "active_game_cleared", clearedPayload)
+    );
+  }
+  await Promise.all(userNotifies);
+}
+
+export async function broadcastMatchFound(game: PvpGameSnapshot): Promise<void> {
+  const deliveries: Promise<void>[] = [];
+  if (game.white.userId) {
+    deliveries.push(broadcastToUser(game.white.userId, "match_found", game));
+  }
+  if (game.black.userId) {
+    deliveries.push(broadcastToUser(game.black.userId, "match_found", game));
+  }
+  await Promise.all(deliveries);
+}
+
+async function emitPresenceToRoom(
+  gameId: string,
+  presence: GamePresenceSnapshot
+): Promise<void> {
+  await broadcastToRoom(`game:${gameId}`, "game_presence", presence);
 }
 
 export function initSocketServer(
@@ -57,7 +241,23 @@ export function initSocketServer(
       origin: corsOriginCheck,
       credentials: true,
     },
+    transports: ["websocket", "polling"],
+    pingInterval: 10_000,
+    pingTimeout: 10_000,
+    maxHttpBufferSize: 16 * 1024,
   });
+
+  // Subscribe to cross-instance Pub/Sub channel before accepting connections
+  void realtimePubSub
+    .subscribe((msg) => {
+      deliverPubSubMessage(io, msg);
+    })
+    .then((unsub) => {
+      unsubscribePubSub = unsub;
+    })
+    .catch((err) => {
+      console.error("[pubsub] Subscription setup failed:", err);
+    });
 
   // Require valid JWT on WebSocket handshake
   io.use((socket, next) => {
@@ -77,6 +277,8 @@ export function initSocketServer(
       socket.data.userId = verified.userId;
       socket.data.handle = verified.handle;
       socket.data.email = verified.email;
+      socket.data.deviceId = sanitizeDeviceId(socket.handshake.auth?.deviceId, socket.id);
+      socket.data.connectedAtMs = Date.now();
       return next();
     } catch {
       return next(new Error("Invalid or expired authentication token"));
@@ -85,81 +287,225 @@ export function initSocketServer(
 
   io.on("connection", (rawSocket) => {
     const socket = rawSocket as AuthedSocket;
-    const { userId } = socket.data;
+    const { userId, deviceId } = socket.data;
 
-    // Personal room for matchmaking alerts
+    clearPendingQueueCleanup(userId);
     void socket.join(`user:${userId}`);
 
-    socket.on("join_queue", async (rawPayload: unknown) => {
-      const parsed = joinQueueSchema.safeParse(rawPayload ?? {});
-      if (!parsed.success) {
-        socket.emit("error", { message: "Invalid matchmaking parameters" });
+    void presenceStore
+      .registerConnection({
+        socketId: socket.id,
+        userId,
+        deviceId,
+        instanceId: realtimePubSub.instanceId,
+      })
+      .catch((err) => {
+        console.error("[presence] Failed to register connection:", err);
+      });
+
+    // Multi-device bootstrap sync: inform newly connected device of active game or queue ticket
+    void (async () => {
+      try {
+        const [activeGame, activeTicket] = await Promise.all([
+          getActiveUserGameSnapshot(userId),
+          getUserMatchTicket(userId),
+        ]);
+        if (!socket.connected) return;
+
+        if (activeGame) {
+          socket.emit("active_game", activeGame);
+        } else if (activeTicket) {
+          socket.emit("queue_joined", {
+            ticketId: activeTicket.ticketId,
+            timeControl: activeTicket.timeControl,
+            timeClass: activeTicket.timeClass,
+            rated: activeTicket.rated,
+          });
+        }
+      } catch (err) {
+        console.error("[socket] Bootstrap sync failed:", err);
+      }
+    })();
+
+    socket.on("join_queue", async (arg1: unknown, arg2?: unknown) => {
+      const { payload, ack } = extractPayloadAndAck(arg1, arg2);
+      if (!rateLimiter.allow(`${socket.id}:action`, 15, 2000)) {
+        const msg = "Rate limit exceeded; please slow down";
+        socket.emit("error", { message: msg });
+        sendAck(ack, { ok: false, error: msg });
         return;
       }
+
+      const parsed = joinQueueSchema.safeParse(payload ?? {});
+      if (!parsed.success) {
+        const msg = "Invalid matchmaking parameters";
+        socket.emit("error", { message: msg });
+        sendAck(ack, { ok: false, error: msg });
+        return;
+      }
+
+      clearPendingQueueCleanup(userId);
+      void presenceStore.touchConnection(socket.id);
 
       try {
         const result = await joinMatchmaking(userId, parsed.data);
         if (result.status === "queued") {
-          socket.emit("queue_joined", {
+          const queuePayload = {
             ticketId: result.ticket.ticketId,
             timeControl: result.ticket.timeControl,
             timeClass: result.ticket.timeClass,
             rated: result.ticket.rated,
-          });
+          };
+          await broadcastToUser(userId, "queue_joined", queuePayload);
+          sendAck(ack, { ok: true, status: "queued", ticket: queuePayload });
           return;
         }
 
         if (result.status === "already_in_game") {
           socket.emit("match_found", result.game);
+          sendAck(ack, { ok: true, status: "already_in_game", game: result.game });
           return;
         }
 
-        // Matched: notify both players simultaneously
-        if (result.game.white.userId) {
-          io.to(`user:${result.game.white.userId}`).emit("match_found", result.game);
-        }
-        if (result.game.black.userId) {
-          io.to(`user:${result.game.black.userId}`).emit("match_found", result.game);
-        }
+        // Matched: notify all connected devices of both players across all nodes
+        await broadcastMatchFound(result.game);
+        sendAck(ack, { ok: true, status: "matched", game: result.game });
       } catch (err) {
-        socket.emit("error", {
-          message: err instanceof Error ? err.message : "Failed to join matchmaking queue",
-        });
+        const msg = err instanceof Error ? err.message : "Failed to join matchmaking queue";
+        socket.emit("error", { message: msg });
+        sendAck(ack, { ok: false, error: msg });
       }
     });
 
-    socket.on("leave_queue", async () => {
+    socket.on("leave_queue", async (arg1?: unknown, arg2?: unknown) => {
+      const { ack } = extractPayloadAndAck(arg1, arg2);
+      clearPendingQueueCleanup(userId);
       await leaveMatchmaking(userId);
-      socket.emit("queue_left", { success: true });
+      await broadcastToUser(userId, "queue_left", { success: true });
+      sendAck(ack, { ok: true });
     });
 
-    const handleJoinOrReconnect = async (rawPayload: unknown) => {
-      const parsed = reconnectSchema.safeParse(rawPayload);
+    const handleJoinOrReconnect =
+      (isReconnectEvent: boolean) => async (arg1: unknown, arg2?: unknown) => {
+        const { payload, ack } = extractPayloadAndAck(arg1, arg2);
+        if (!rateLimiter.allow(`${socket.id}:join`, 15, 3000)) {
+          const msg = "Too many room join attempts; please wait";
+          socket.emit("error", { message: msg });
+          sendAck(ack, { ok: false, error: msg });
+          return;
+        }
+
+        const parsed = reconnectSchema.safeParse(payload);
+        if (!parsed.success) {
+          const msg = "Invalid gameId";
+          socket.emit("error", { message: msg });
+          sendAck(ack, { ok: false, error: msg });
+          return;
+        }
+
+        try {
+          const snapshot = await getPvpGameSnapshot(parsed.data.gameId);
+          const room = `game:${snapshot.gameId}`;
+          await socket.join(room);
+
+          const role = resolvePlayerRole(snapshot, userId);
+          const { presence, isPlayerReconnect, changed } = await presenceStore.joinGameRoom({
+            socketId: socket.id,
+            userId,
+            gameId: snapshot.gameId,
+            role,
+          });
+
+          socket.emit("game_snapshot", snapshot);
+          socket.emit("game_presence", presence);
+
+          if (changed) {
+            await broadcastToRoom(room, "game_presence", presence, socket.id);
+          }
+
+          if (
+            (isReconnectEvent || isPlayerReconnect) &&
+            (role === "white" || role === "black") &&
+            snapshot.status === "active"
+          ) {
+            await broadcastToRoom(
+              room,
+              "opponent_reconnected",
+              {
+                gameId: snapshot.gameId,
+                role,
+                serverNowEpochMs: Date.now(),
+                presence,
+              },
+              socket.id
+            );
+          }
+
+          sendAck(ack, {
+            ok: true,
+            snapshot,
+            presence,
+            role,
+            syncedFromSequence: parsed.data.lastSequence ?? null,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Failed to join game room";
+          socket.emit("error", { message: msg });
+          sendAck(ack, { ok: false, error: msg });
+        }
+      };
+
+    socket.on("join_game", handleJoinOrReconnect(false));
+    socket.on("reconnect_game", handleJoinOrReconnect(true));
+
+    socket.on("leave_game", async (arg1: unknown, arg2?: unknown) => {
+      const { payload, ack } = extractPayloadAndAck(arg1, arg2);
+      const parsed = gameActionSchema.safeParse(payload);
       if (!parsed.success) {
-        socket.emit("error", { message: "Invalid gameId" });
+        sendAck(ack, { ok: false, error: "Invalid gameId" });
         return;
       }
 
-      try {
-        const snapshot = await getPvpGameSnapshot(parsed.data.gameId);
-        await socket.join(`game:${snapshot.gameId}`);
-        socket.emit("game_snapshot", snapshot);
-      } catch (err) {
-        socket.emit("error", {
-          message: err instanceof Error ? err.message : "Failed to join game room",
-        });
+      const room = `game:${parsed.data.gameId}`;
+      await socket.leave(room);
+
+      const left = await presenceStore.leaveGameRoom({
+        socketId: socket.id,
+        gameId: parsed.data.gameId,
+      });
+      if (left) {
+        await emitPresenceToRoom(parsed.data.gameId, left.presence);
+        if (left.playerWentOffline && (left.role === "white" || left.role === "black")) {
+          await broadcastToRoom(room, "opponent_disconnected", {
+            gameId: parsed.data.gameId,
+            role: left.role,
+            serverNowEpochMs: Date.now(),
+            presence: left.presence,
+          });
+        }
       }
-    };
 
-    socket.on("join_game", handleJoinOrReconnect);
-    socket.on("reconnect_game", handleJoinOrReconnect);
+      sendAck(ack, { ok: true });
+    });
 
-    socket.on("make_move", async (rawPayload: unknown) => {
-      const parsed = makeMoveEventSchema.safeParse(rawPayload);
-      if (!parsed.success) {
-        socket.emit("move_rejected", { reason: "Malformed move payload" });
+    socket.on("make_move", async (arg1: unknown, arg2?: unknown) => {
+      const { payload, ack } = extractPayloadAndAck(arg1, arg2);
+      if (!rateLimiter.allow(`${socket.id}:move`, 20, 2000)) {
+        const reason = "Move rate limit exceeded";
+        socket.emit("move_rejected", { reason });
+        sendAck(ack, { ok: false, reason });
         return;
       }
+
+      const parsed = makeMoveEventSchema.safeParse(payload);
+      if (!parsed.success) {
+        const reason = "Malformed move payload";
+        socket.emit("move_rejected", { reason });
+        sendAck(ack, { ok: false, reason });
+        return;
+      }
+
+      void presenceStore.touchConnection(socket.id);
 
       try {
         const result = await processPvpMove(userId, parsed.data);
@@ -168,101 +514,211 @@ export function initSocketServer(
             reason: result.reason,
             snapshot: result.snapshot,
           });
+          sendAck(ack, {
+            ok: false,
+            reason: result.reason,
+            snapshot: result.snapshot,
+          });
           if (result.snapshot?.status === "completed") {
-            io.to(`game:${parsed.data.gameId}`).emit("game_finished", result.snapshot);
+            await broadcastGameFinished(parsed.data.gameId, result.snapshot);
           }
           return;
         }
 
         if (result.duplicate) {
           socket.emit("game_snapshot", result.snapshot);
+          sendAck(ack, {
+            ok: true,
+            duplicate: true,
+            finished: result.snapshot.status === "completed",
+            snapshot: result.snapshot,
+          });
           return;
         }
 
-        io.to(`game:${parsed.data.gameId}`).emit("move_accepted", result.snapshot);
+        const eventEnvelope = {
+          ...result.snapshot,
+          eventId: crypto.randomUUID(),
+        };
+        await broadcastToRoom(`game:${parsed.data.gameId}`, "move_accepted", eventEnvelope);
+
+        sendAck(ack, {
+          ok: true,
+          duplicate: false,
+          finished: result.finished,
+          snapshot: result.snapshot,
+        });
+
         if (result.finished) {
-          io.to(`game:${parsed.data.gameId}`).emit("game_finished", result.snapshot);
+          await broadcastGameFinished(parsed.data.gameId, result.snapshot);
         }
       } catch (err) {
-        socket.emit("move_rejected", {
-          reason: err instanceof Error ? err.message : "Move processing failed",
-        });
+        const reason = err instanceof Error ? err.message : "Move processing failed";
+        socket.emit("move_rejected", { reason });
+        sendAck(ack, { ok: false, reason });
       }
     });
 
-    socket.on("offer_draw", async (rawPayload: unknown) => {
-      const parsed = gameActionSchema.safeParse(rawPayload);
-      if (!parsed.success) return;
+    socket.on("offer_draw", async (arg1: unknown, arg2?: unknown) => {
+      const { payload, ack } = extractPayloadAndAck(arg1, arg2);
+      if (!rateLimiter.allow(`${socket.id}:action`, 15, 2000)) {
+        sendAck(ack, { ok: false, error: "Rate limit exceeded" });
+        return;
+      }
+      const parsed = gameActionSchema.safeParse(payload);
+      if (!parsed.success) {
+        sendAck(ack, { ok: false, error: "Invalid gameId" });
+        return;
+      }
+
+      void presenceStore.touchConnection(socket.id);
 
       try {
         const snapshot = await offerPvpDraw(userId, parsed.data.gameId);
-        io.to(`game:${parsed.data.gameId}`).emit("draw_offer", snapshot);
+        await broadcastToRoom(`game:${parsed.data.gameId}`, "draw_offer", snapshot);
+        sendAck(ack, { ok: true, snapshot });
       } catch (err) {
-        socket.emit("error", {
-          message: err instanceof PvpServiceError ? err.message : "Failed to offer draw",
-        });
+        const msg = err instanceof PvpServiceError ? err.message : "Failed to offer draw";
+        socket.emit("error", { message: msg });
+        sendAck(ack, { ok: false, error: msg });
       }
     });
 
-    socket.on("respond_draw", async (rawPayload: unknown) => {
-      const parsed = drawResponseSchema.safeParse(rawPayload);
-      if (!parsed.success) return;
+    socket.on("respond_draw", async (arg1: unknown, arg2?: unknown) => {
+      const { payload, ack } = extractPayloadAndAck(arg1, arg2);
+      if (!rateLimiter.allow(`${socket.id}:action`, 15, 2000)) {
+        sendAck(ack, { ok: false, error: "Rate limit exceeded" });
+        return;
+      }
+      const parsed = drawResponseSchema.safeParse(payload);
+      if (!parsed.success) {
+        sendAck(ack, { ok: false, error: "Invalid draw response payload" });
+        return;
+      }
+
+      void presenceStore.touchConnection(socket.id);
 
       try {
         const res = await respondPvpDraw(userId, parsed.data.gameId, parsed.data.accept);
-        io.to(`game:${parsed.data.gameId}`).emit("game_snapshot", res.snapshot);
+        await broadcastGameSnapshot(parsed.data.gameId, res.snapshot);
+        sendAck(ack, { ok: true, finished: res.finished, snapshot: res.snapshot });
         if (res.finished) {
-          io.to(`game:${parsed.data.gameId}`).emit("game_finished", res.snapshot);
+          await broadcastGameFinished(parsed.data.gameId, res.snapshot);
         }
       } catch (err) {
-        socket.emit("error", {
-          message: err instanceof PvpServiceError ? err.message : "Failed to respond to draw",
-        });
+        const msg = err instanceof PvpServiceError ? err.message : "Failed to respond to draw";
+        socket.emit("error", { message: msg });
+        sendAck(ack, { ok: false, error: msg });
       }
     });
 
-    socket.on("resign", async (rawPayload: unknown) => {
-      const parsed = gameActionSchema.safeParse(rawPayload);
-      if (!parsed.success) return;
+    socket.on("resign", async (arg1: unknown, arg2?: unknown) => {
+      const { payload, ack } = extractPayloadAndAck(arg1, arg2);
+      if (!rateLimiter.allow(`${socket.id}:action`, 15, 2000)) {
+        sendAck(ack, { ok: false, error: "Rate limit exceeded" });
+        return;
+      }
+      const parsed = gameActionSchema.safeParse(payload);
+      if (!parsed.success) {
+        sendAck(ack, { ok: false, error: "Invalid gameId" });
+        return;
+      }
+
+      void presenceStore.touchConnection(socket.id);
 
       try {
         const snapshot = await resignPvpGame(userId, parsed.data.gameId);
-        io.to(`game:${parsed.data.gameId}`).emit("game_finished", snapshot);
+        await broadcastGameFinished(parsed.data.gameId, snapshot);
+        sendAck(ack, { ok: true, snapshot });
       } catch (err) {
-        socket.emit("error", {
-          message: err instanceof PvpServiceError ? err.message : "Failed to resign game",
-        });
+        const msg = err instanceof PvpServiceError ? err.message : "Failed to resign game";
+        socket.emit("error", { message: msg });
+        sendAck(ack, { ok: false, error: msg });
       }
     });
 
-    socket.on("ping_clock", () => {
-      socket.emit("pong_clock", { serverNowEpochMs: Date.now() });
+    socket.on("ping_clock", (arg1?: unknown, arg2?: unknown) => {
+      const { payload, ack } = extractPayloadAndAck(arg1, arg2);
+      if (!rateLimiter.allow(`${socket.id}:ping`, 20, 5000)) {
+        return;
+      }
+
+      const parsed = pingClockSchema.safeParse(payload);
+      const clientSentMs = parsed.success ? parsed.data?.clientSentMs : undefined;
+      const response = {
+        serverNowEpochMs: Date.now(),
+        ...(clientSentMs !== undefined ? { clientSentMs } : {}),
+      };
+
+      void presenceStore.touchConnection(socket.id);
+      socket.emit("pong_clock", response);
+      sendAck(ack, response);
     });
 
     socket.on("disconnect", () => {
-      void leaveMatchmaking(userId);
+      rateLimiter.clearPrefix(`${socket.id}:`);
+
+      void (async () => {
+        try {
+          const unregistered = await presenceStore.unregisterConnection(socket.id);
+          if (!unregistered) return;
+
+          for (const left of unregistered.leftGames) {
+            await emitPresenceToRoom(left.gameId, left.presence);
+            if (left.playerWentOffline && (left.role === "white" || left.role === "black")) {
+              await broadcastToRoom(`game:${left.gameId}`, "opponent_disconnected", {
+                gameId: left.gameId,
+                role: left.role,
+                serverNowEpochMs: Date.now(),
+                presence: left.presence,
+              });
+            }
+          }
+
+          // Multi-device safety: only cancel matchmaking when the user's LAST device disconnects,
+          // after a brief grace window so transient network switches or refreshes don't drop queue.
+          if (unregistered.remainingUserSockets === 0) {
+            clearPendingQueueCleanup(userId);
+            const timer = setTimeout(() => {
+              pendingQueueCleanupTimers.delete(userId);
+              void (async () => {
+                const summary = await presenceStore.getUserPresence(userId);
+                if (summary.status === "offline") {
+                  await leaveMatchmaking(userId);
+                }
+              })();
+            }, MATCHMAKING_DISCONNECT_GRACE_MS);
+            pendingQueueCleanupTimers.set(userId, timer);
+          }
+        } catch (err) {
+          console.error("[socket] Disconnect cleanup error:", err);
+        }
+      })();
     });
   });
 
   // Authoritative server clock timeout sweep (every 500ms)
   if (deadlineTimer) clearInterval(deadlineTimer);
+  let sweepInProgress = false;
   deadlineTimer = setInterval(() => {
+    if (sweepInProgress) return;
+    sweepInProgress = true;
     void (async () => {
       try {
         const expiredIds = await liveStateStore.getExpiredGameIds(Date.now());
         for (const gameId of expiredIds) {
           const finishedSnapshot = await checkAndFinalizeTimeout(gameId);
           if (finishedSnapshot) {
-            io.to(`game:${gameId}`).emit("game_finished", finishedSnapshot);
-          } else {
-            await liveStateStore.removeDeadline(gameId);
+            await broadcastGameFinished(gameId, finishedSnapshot);
           }
         }
       } catch (err) {
         console.error("[clock-sweep] Error checking timeouts:", err);
+      } finally {
+        sweepInProgress = false;
       }
     })();
-  }, 500);
+  }, CLOCK_SWEEP_INTERVAL_MS);
 
   ioInstance = io;
   return io;
@@ -273,8 +729,24 @@ export async function stopSocketServer(): Promise<void> {
     clearInterval(deadlineTimer);
     deadlineTimer = null;
   }
+
+  for (const timer of pendingQueueCleanupTimers.values()) {
+    clearTimeout(timer);
+  }
+  pendingQueueCleanupTimers.clear();
+  rateLimiter.clearAll();
+
+  if (unsubscribePubSub) {
+    unsubscribePubSub();
+    unsubscribePubSub = null;
+  }
+
   if (ioInstance) {
     await ioInstance.close();
     ioInstance = null;
   }
+}
+
+export async function shutdownRealtimeStores(): Promise<void> {
+  await Promise.allSettled([presenceStore.close(), realtimePubSub.close()]);
 }

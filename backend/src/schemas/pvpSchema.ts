@@ -32,10 +32,17 @@ export const makeMoveEventSchema = z.object({
   gameId: z.string().uuid(),
   clientEventId: z.string().trim().min(1).max(64).optional(),
   expectedSequence: z.number().int().min(0).optional(),
+  clientTimestamp: z.number().int().nonnegative().optional(),
   from: z.string().regex(/^[a-h][1-8]$/),
   to: z.string().regex(/^[a-h][1-8]$/),
   promotion: z.enum(["q", "r", "b", "n"]).optional(),
 });
+
+export const pingClockSchema = z
+  .object({
+    clientSentMs: z.number().finite().optional(),
+  })
+  .optional();
 
 export const gameActionSchema = z.object({
   gameId: z.string().uuid(),
