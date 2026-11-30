@@ -75,7 +75,7 @@ export const CHESS_BOTS: ChessBot[] = [
     badgeTextClass: "text-rose-400",
     badgeBgClass: "bg-rose-500/10 border-rose-500/30",
     borderClass: "border-zinc-800/80 hover:border-rose-500/40",
-    avatarGradient: "from-rose-500/20 via-rose-500/10 to-[#111624]",
+    avatarGradient: "from-rose-500/20 via-rose-500/5 to-[#181b23]",
     ringColor: "ring-rose-500/35",
     engine: {
       skillLevel: 0,
@@ -154,7 +154,7 @@ export const CHESS_BOTS: ChessBot[] = [
     badgeTextClass: "text-emerald-400",
     badgeBgClass: "bg-emerald-500/10 border-emerald-500/30",
     borderClass: "border-zinc-800/80 hover:border-emerald-500/40",
-    avatarGradient: "from-emerald-500/20 via-emerald-500/10 to-[#111624]",
+    avatarGradient: "from-emerald-500/20 via-emerald-500/5 to-[#181b23]",
     ringColor: "ring-emerald-500/35",
     engine: {
       skillLevel: 6,
@@ -233,7 +233,7 @@ export const CHESS_BOTS: ChessBot[] = [
     badgeTextClass: "text-cyan-400",
     badgeBgClass: "bg-cyan-500/15 border-cyan-500/30",
     borderClass: "border-zinc-800/80 hover:border-cyan-500/40",
-    avatarGradient: "from-cyan-500/20 via-cyan-500/10 to-[#111624]",
+    avatarGradient: "from-cyan-500/20 via-cyan-500/5 to-[#181b23]",
     ringColor: "ring-cyan-500/35",
     engine: {
       skillLevel: 14,
@@ -312,7 +312,7 @@ export const CHESS_BOTS: ChessBot[] = [
     badgeTextClass: "text-amber-400",
     badgeBgClass: "bg-amber-500/15 border-amber-500/30",
     borderClass: "border-zinc-800/80 hover:border-amber-500/40",
-    avatarGradient: "from-amber-500/20 via-amber-500/10 to-[#111624]",
+    avatarGradient: "from-amber-500/20 via-amber-500/5 to-[#181b23]",
     ringColor: "ring-amber-500/35",
     engine: {
       skillLevel: 20,

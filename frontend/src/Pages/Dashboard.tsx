@@ -417,7 +417,7 @@ export const Dashboard = () => {
         </header>
 
         {/* Inner Container */}
-        <div className="p-4 sm:p-6 lg:p-7 max-w-[1400px] w-full mx-auto space-y-6">
+        <div className="p-4 sm:p-5 lg:px-6 lg:py-6 max-w-[1720px] w-full space-y-6">
           {/* Render Home Dashboard View if activeTab is 'home' */}
           {activeTab === "home" ? (
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">

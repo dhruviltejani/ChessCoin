@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Chess, type Square } from "chess.js";
 import { Chessboard, defaultPieces } from "react-chessboard";
 import {
+  ArrowUpDown,
   BookOpen,
   Calendar,
   ChevronLeft,
@@ -52,8 +53,55 @@ export const ExplorerPage: React.FC = () => {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [fenHistory, setFenHistory] = useState<string[]>(() => [new Chess().fen()]);
   const [sanPath, setSanPath] = useState<string[]>([]);
+  const [boardOrientation, setBoardOrientation] = useState<"white" | "black">("white");
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [legalMoves, setLegalMoves] = useState<Square[]>([]);
+
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const [boardLayout, setBoardLayout] = useState<{ size: number; isDesktop: boolean }>(() => {
+    if (typeof window !== "undefined") {
+      const h = window.innerHeight;
+      const w = window.innerWidth;
+      const isDesktop = w >= 1024;
+      const maxH = Math.max(260, h - (isDesktop ? 168 : 196));
+      const maxW = Math.max(260, isDesktop ? w - 680 : w - 40);
+      return {
+        size: Math.floor(Math.min(maxH, maxW, isDesktop ? 820 : 560)),
+        isDesktop,
+      };
+    }
+    return { size: 600, isDesktop: true };
+  });
+
+  useEffect(() => {
+    const calculateSize = () => {
+      const el = workspaceRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const isDesktop = window.innerWidth >= 1024;
+      const availableH = isDesktop ? rect.height : window.innerHeight;
+      const maxH = Math.max(260, availableH - (isDesktop ? 112 : 196));
+      const maxW = Math.max(260, rect.width - (isDesktop ? 420 : 40));
+      const cap = isDesktop ? 820 : 560;
+      const size = Math.floor(Math.min(maxH, maxW, cap));
+
+      setBoardLayout((prev) =>
+        prev.size !== size || prev.isDesktop !== isDesktop ? { size, isDesktop } : prev
+      );
+    };
+
+    calculateSize();
+    const observer = new ResizeObserver(calculateSize);
+    if (workspaceRef.current) {
+      observer.observe(workspaceRef.current);
+    }
+    window.addEventListener("resize", calculateSize);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", calculateSize);
+    };
+  }, []);
 
   const currentFen = fenHistory[fenHistory.length - 1];
   const boardChess = useMemo(() => new Chess(currentFen), [currentFen]);
@@ -254,8 +302,8 @@ export const ExplorerPage: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
-        <header className="flex items-center justify-between px-4 sm:px-6 py-3 border-b border-zinc-800/80 bg-[#080b11] sticky top-0 z-30">
+      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-y-auto lg:overflow-hidden">
+        <header className="flex items-center justify-between px-4 sm:px-6 py-2.5 border-b border-zinc-800/80 bg-[#080b11] sticky top-0 z-30 shrink-0">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -284,14 +332,26 @@ export const ExplorerPage: React.FC = () => {
           )}
         </header>
 
-        <div className="p-4 sm:p-6 max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div
+          ref={workspaceRef}
+          className="flex-1 min-h-0 p-4 sm:p-5 lg:px-6 lg:py-4 max-w-[1760px] w-full flex flex-col lg:flex-row gap-6 items-start"
+        >
           {/* LEFT: Interactive Exploration Board */}
-          <div className="lg:col-span-5 space-y-3">
-            <div className="rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-3 shadow-2xl">
-              <div className="aspect-square w-full max-w-[440px] mx-auto rounded-xl overflow-hidden border border-zinc-700/60">
+          <div
+            className="shrink-0 space-y-2 mx-auto lg:mx-0"
+            style={{ width: boardLayout.size + 18 }}
+          >
+            <div className="w-full rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-2 shadow-2xl relative">
+              <div className="pointer-events-none absolute -left-8 top-1/2 -translate-y-1/2 w-40 h-40 bg-cyan-500/10 blur-[80px]" />
+
+              <div
+                style={{ width: boardLayout.size, height: boardLayout.size }}
+                className="rounded-xl overflow-hidden shadow-2xl border border-zinc-700/60 relative"
+              >
                 <Chessboard
                   options={{
                     position: currentFen,
+                    boardOrientation,
                     onPieceDrop: ({ sourceSquare, targetSquare }) => {
                       if (!targetSquare) return false;
                       return applyMove({
@@ -329,48 +389,78 @@ export const ExplorerPage: React.FC = () => {
                       }
                     },
                     pieces: defaultPieces,
+                    boardStyle: {
+                      width: "100%",
+                      height: "100%",
+                      borderRadius: "0.75rem",
+                      boxShadow: "0 10px 25px -5px rgba(0, 0, 0, 0.5)",
+                    },
+                    draggingPieceStyle: {
+                      transform: "scale(1.15)",
+                      cursor: "grabbing",
+                      transition: "none",
+                      willChange: "transform",
+                      zIndex: 100,
+                    },
+                    draggingPieceGhostStyle: {
+                      opacity: 0.35,
+                    },
                     lightSquareStyle: { backgroundColor: "#cdd9e5" },
                     darkSquareStyle: { backgroundColor: "#476685" },
                     squareStyles: customSquareStyles,
-                    animationDurationInMs: 160,
+                    animationDurationInMs: 180,
                     showNotation: true,
+                    darkSquareNotationStyle: { color: "#cdd9e5", fontWeight: 700, fontSize: "10px" },
+                    lightSquareNotationStyle: { color: "#476685", fontWeight: 700, fontSize: "10px" },
                   }}
                 />
               </div>
+            </div>
 
-              <div className="mt-3 flex items-center justify-between gap-2">
-                <div className="text-xs font-mono text-zinc-400 truncate">
-                  {sanPath.length > 0 ? sanPath.join(" ") : "Starting Position"}
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleStepBack}
-                    disabled={fenHistory.length <= 1}
-                    className="px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1"
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                    <span>Back</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleResetBoard}
-                    disabled={fenHistory.length <= 1}
-                    className="px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>Reset</span>
-                  </button>
-                </div>
+            <div className="rounded-xl bg-[#0c101a]/95 border border-zinc-800/80 px-3 py-2 flex items-center justify-between gap-2 shadow-md">
+              <div className="text-xs font-mono text-zinc-400 truncate">
+                {sanPath.length > 0 ? sanPath.join(" ") : "Starting Position"}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setBoardOrientation((prev) => (prev === "white" ? "black" : "white"))}
+                  title="Flip Board"
+                  aria-label="Flip Board"
+                  className="p-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300 hover:text-white cursor-pointer"
+                >
+                  <ArrowUpDown className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStepBack}
+                  disabled={fenHistory.length <= 1}
+                  className="px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <span>Back</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetBoard}
+                  disabled={fenHistory.length <= 1}
+                  className="px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Reset</span>
+                </button>
               </div>
             </div>
           </div>
 
           {/* RIGHT: Opening Move Stats + Monthly Archives */}
-          <div className="lg:col-span-7 space-y-6">
+          <div
+            className="flex-1 min-w-0 w-full flex flex-col gap-4 min-h-0"
+            style={{ height: boardLayout.isDesktop ? boardLayout.size + 72 : undefined }}
+          >
             {/* Opening Explorer Panel */}
-            <section className="rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-5 shadow-xl space-y-4">
-              <div className="flex items-center justify-between">
+            <section className="rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-4 sm:p-5 shadow-xl flex flex-col gap-3.5 min-h-0 lg:max-h-[52%]">
+              <div className="flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2">
                   <Database className="h-4 w-4 text-cyan-400" />
                   <h2 className="text-xs sm:text-sm font-bold tracking-wider uppercase text-white">
@@ -401,7 +491,7 @@ export const ExplorerPage: React.FC = () => {
                   )}
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-2 flex-1 min-h-0 overflow-y-auto pr-1">
                   {explorerStats.moves.map((mv) => (
                     <button
                       key={mv.uci}
@@ -452,8 +542,8 @@ export const ExplorerPage: React.FC = () => {
             </section>
 
             {/* Monthly Archive Explorer (Chess.com PubAPI style) */}
-            <section className="rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-5 shadow-xl space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <section className="rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-4 sm:p-5 shadow-xl flex-1 flex flex-col gap-3.5 min-h-[220px] lg:min-h-0">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2">
                   <Calendar className="h-4 w-4 text-cyan-400" />
                   <h2 className="text-xs sm:text-sm font-bold tracking-wider uppercase text-white">
@@ -487,7 +577,7 @@ export const ExplorerPage: React.FC = () => {
                   No monthly archive buckets found for {handle} yet.
                 </p>
               ) : (
-                <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">
+                <div className="space-y-2 flex-1 min-h-0 overflow-y-auto pr-1">
                   {monthlyGames.map((g) => (
                     <div
                       key={g.uuid}
