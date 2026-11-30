@@ -72,7 +72,7 @@ export const BotsPage: React.FC = () => {
     const resolvedColor: "w" | "b" =
       colorChoice === "random" ? (Math.random() < 0.5 ? "w" : "b") : colorChoice;
 
-    navigate("/play", {
+    navigate("/board", {
       state: {
         ...(state || {}),
         botId: bot.id,

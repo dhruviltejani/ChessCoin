@@ -7,6 +7,7 @@ import ResetPassword from "./Pages/ResetPassword";
 import CompleteProfile from "./Pages/CompleteProfile";
 import Dashboard from "./Pages/Dashboard";
 import PlayPage from "./Pages/Play";
+import PlayBoardPage from "./Pages/PlayBoard";
 import BotsPage from "./Pages/Bots";
 import Tournaments from "./Pages/Tournaments";
 import GameReplayPage from "./Pages/GameReplay";
@@ -38,6 +39,7 @@ function App() {
           <Route path="/notifications" element={<Dashboard />} />
           <Route path="/settings" element={<Dashboard />} />
           <Route path="/play" element={<PlayPage />} />
+          <Route path="/board" element={<PlayBoardPage />} />
           <Route path="/pvp" element={<PvpPlayPage />} />
           <Route path="/pvp/:gameId" element={<PvpPlayPage />} />
           <Route path="/bots" element={<BotsPage />} />

@@ -171,3 +171,30 @@ export async function fetchLivePvpGame(gameId: string): Promise<PvpGameSnapshot>
   }
   return data.game as PvpGameSnapshot;
 }
+
+export async function joinMatchmakingRest(payload: {
+  timeControl: string;
+  rated: boolean;
+}): Promise<
+  | { status: "already_in_game"; game: PvpGameSnapshot }
+  | { status: "matched"; game: PvpGameSnapshot }
+  | { status: "queued"; ticket: QueueJoinedPayload }
+> {
+  const res = await apiFetch("/api/v1/pvp/queue", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.message || "Failed to join matchmaking");
+  }
+  return data as
+    | { status: "already_in_game"; game: PvpGameSnapshot }
+    | { status: "matched"; game: PvpGameSnapshot }
+    | { status: "queued"; ticket: QueueJoinedPayload };
+}
+
+export async function leaveMatchmakingRest(): Promise<void> {
+  await apiFetch("/api/v1/pvp/queue", { method: "DELETE" });
+}

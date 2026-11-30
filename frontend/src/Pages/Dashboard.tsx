@@ -186,6 +186,7 @@ export const Dashboard = () => {
     registeredHandle?: string;
     message?: string;
     activeTab?: string;
+    scrollToHistory?: boolean;
   } | null;
 
   const pathTab = location.pathname.replace(/^\/+/, "").toLowerCase();
@@ -295,6 +296,16 @@ export const Dashboard = () => {
       cancelled = true;
     };
   }, [isAuthenticated, selectedMonth, selectedTimeClass, historyFilterKey]);
+
+  useEffect(() => {
+    if (activeTab !== "home") return;
+    if (state?.scrollToHistory || location.hash === "#game-history") {
+      const timer = setTimeout(() => {
+        document.getElementById("game-history")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+      return () => clearTimeout(timer);
+    }
+  }, [activeTab, state?.scrollToHistory, location.hash]);
 
   const handleLoadMoreHistory = async () => {
     if (!nextCursor || isLoadingMore) return;
@@ -499,7 +510,7 @@ export const Dashboard = () => {
                         key={bot.id}
                         type="button"
                         onClick={() =>
-                          navigate("/play", {
+                          navigate("/board", {
                             state: {
                               ...(state || {}),
                               botId: bot.id,
@@ -773,7 +784,7 @@ export const Dashboard = () => {
                 </section>
 
                 {/* 4. GAME HISTORY SECTION */}
-                <section>
+                <section id="game-history">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3">
                     <div className="flex items-center gap-2">
                       <RotateCcw className="h-4 w-4 text-cyan-400" />
