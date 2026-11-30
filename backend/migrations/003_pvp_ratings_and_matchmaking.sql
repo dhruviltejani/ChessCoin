@@ -1,3 +1,4 @@
+-- Up Migration
 -- Phase 3: PvP Clocks, Player Elo Ratings & Rating History
 
 -- Extend games table with live clock/sequence fields
@@ -62,3 +63,14 @@ CREATE TABLE IF NOT EXISTS rating_history (
 
 CREATE INDEX IF NOT EXISTS idx_rating_history_user_time
     ON rating_history (user_id, time_class, created_at DESC);
+
+-- Down Migration
+DROP TABLE IF EXISTS rating_history;
+DROP TABLE IF EXISTS player_ratings;
+DROP INDEX IF EXISTS idx_games_active_status;
+ALTER TABLE games
+    DROP COLUMN IF EXISTS sequence_no,
+    DROP COLUMN IF EXISTS black_clock_ms,
+    DROP COLUMN IF EXISTS white_clock_ms,
+    DROP COLUMN IF EXISTS increment_ms,
+    DROP COLUMN IF EXISTS base_time_ms;

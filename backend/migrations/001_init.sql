@@ -1,3 +1,4 @@
+-- Up Migration
 -- Create ENUM type for signature chess pieces if it does not already exist
 DO $$
 BEGIN
@@ -21,7 +22,7 @@ CREATE TABLE IF NOT EXISTS users (
 
     CONSTRAINT chk_display_name_length CHECK (char_length(trim(display_name)) >= 2),
     CONSTRAINT chk_handle_format CHECK (
-        char_length(trim(handle)) >= 3 AND 
+        char_length(trim(handle)) >= 3 AND
         handle ~ '^[a-zA-Z0-9_]+$'
     )
 );
@@ -64,3 +65,8 @@ CREATE TABLE IF NOT EXISTS password_resets (
 
 CREATE INDEX IF NOT EXISTS idx_password_resets_token_hash ON password_resets (token_hash);
 CREATE INDEX IF NOT EXISTS idx_password_resets_user_id ON password_resets (user_id);
+
+-- Down Migration
+DROP TABLE IF EXISTS password_resets;
+DROP TABLE IF EXISTS users;
+DROP TYPE IF EXISTS chess_piece;

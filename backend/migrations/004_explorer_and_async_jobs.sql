@@ -1,3 +1,4 @@
+-- Up Migration
 -- Phase 4: Opening Explorer Read Model, Async Background Jobs, Anti-Cheat Signals & Monthly Archive Partitioning
 
 -- Track which completed games have been indexed into the Opening Explorer read model
@@ -98,3 +99,12 @@ END;
 $$ LANGUAGE plpgsql;
 
 SELECT ensure_monthly_archive_partition(CURRENT_TIMESTAMP);
+
+-- Down Migration
+DROP FUNCTION IF EXISTS ensure_monthly_archive_partition(TIMESTAMPTZ);
+DROP TABLE IF EXISTS games_cold_archive CASCADE;
+DROP TABLE IF EXISTS anti_cheat_signals;
+DROP TABLE IF EXISTS background_jobs;
+DROP TABLE IF EXISTS opening_position_stats;
+DROP INDEX IF EXISTS idx_games_unindexed_completed;
+ALTER TABLE games DROP COLUMN IF EXISTS indexed_for_explorer;

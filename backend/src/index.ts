@@ -61,8 +61,12 @@ app.use(
 );
 app.use(express.json());
 
-// Run database migrations on startup
+// Run database migrations on startup (set AUTO_MIGRATE=false in production when migrating via CI/CD)
 const initDatabase = async () => {
+  if (process.env.AUTO_MIGRATE === "false") {
+    console.log("AUTO_MIGRATE=false; skipping startup migrations.");
+    return;
+  }
   try {
     const applied = await runMigrations();
     console.log(
