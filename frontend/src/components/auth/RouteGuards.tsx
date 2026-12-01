@@ -42,7 +42,6 @@ export const ProtectedRoute: React.FC<GuardProps> = ({ children }) => {
         replace
         state={{
           from: requestedPath,
-          authNotice: "Please sign in to access ChessCoin.",
         }}
       />
     );
