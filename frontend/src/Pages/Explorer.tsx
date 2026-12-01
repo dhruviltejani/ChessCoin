@@ -7,6 +7,7 @@ import {
   BookOpen,
   Calendar,
   ChevronLeft,
+  ChevronRight,
   Database,
   Eye,
   Loader2,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import Sidebar from "../components/Sidebar/Sidebar";
 import { useCurrentPlayer } from "../hooks/useAuth";
+import { useMoveNavigationKeys } from "../hooks/useMoveNavigationKeys";
 import { useOutsideClick } from "../hooks/useOutsideClick";
 import {
   backfillExplorerIndex,
@@ -27,6 +29,18 @@ import {
   type PubApiMonthlyGame,
 } from "../lib/explorerApi";
 
+interface ExplorerMoveEntry {
+  san: string;
+  from: Square;
+  to: Square;
+}
+
+interface ExplorerLineState {
+  fens: string[];
+  moves: ExplorerMoveEntry[];
+  index: number;
+}
+
 export const ExplorerPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -35,8 +49,15 @@ export const ExplorerPage: React.FC = () => {
   const { cleanHandle, handle, user } = player;
 
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [fenHistory, setFenHistory] = useState<string[]>(() => [new Chess().fen()]);
-  const [sanPath, setSanPath] = useState<string[]>([]);
+  const [line, setLine] = useState<ExplorerLineState>(() => ({
+    fens: [new Chess().fen()],
+    moves: [],
+    index: 0,
+  }));
+  const lineRef = useRef<ExplorerLineState>(line);
+  useEffect(() => {
+    lineRef.current = line;
+  }, [line]);
   const [boardOrientation, setBoardOrientation] = useState<"white" | "black">("white");
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [legalMoves, setLegalMoves] = useState<Square[]>([]);
@@ -93,7 +114,10 @@ export const ExplorerPage: React.FC = () => {
     };
   }, []);
 
-  const currentFen = fenHistory[fenHistory.length - 1];
+  const currentFen = line.fens[line.index] ?? line.fens[0];
+  const viewedMove = line.index > 0 ? line.moves[line.index - 1] ?? null : null;
+  const canGoBack = line.index > 0;
+  const canGoForward = line.index < line.fens.length - 1;
   const boardChess = useMemo(() => new Chess(currentFen), [currentFen]);
 
   const showLegalMovesForSquare = useCallback(
@@ -198,35 +222,77 @@ export const ExplorerPage: React.FC = () => {
     };
   }, [cleanHandle, selectedArchive]);
 
-  const applyMove = (move: string | { from: Square; to: Square; promotion?: "q" | "r" | "b" | "n" }) => {
-    const nextChess = new Chess(currentFen);
-    try {
-      const executed = nextChess.move(move);
-      if (!executed) return false;
-      setFenHistory((prev) => [...prev, executed.after]);
-      setSanPath((prev) => [...prev, executed.san]);
-      setSelectedSquare(null);
-      setLegalMoves([]);
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const commitLine = useCallback((next: ExplorerLineState) => {
+    lineRef.current = next;
+    setLine(next);
+  }, []);
 
-  const handleStepBack = () => {
-    if (fenHistory.length <= 1) return;
-    setFenHistory((prev) => prev.slice(0, -1));
-    setSanPath((prev) => prev.slice(0, -1));
-    setSelectedSquare(null);
-    setLegalMoves([]);
-  };
+  const applyMove = useCallback(
+    (move: string | { from: Square; to: Square; promotion?: "q" | "r" | "b" | "n" }) => {
+      const current = lineRef.current;
+      const fen = current.fens[current.index] ?? current.fens[0];
+      const nextChess = new Chess(fen);
+      try {
+        const executed = nextChess.move(move);
+        if (!executed) return false;
+        const nextMove: ExplorerMoveEntry = {
+          san: executed.san,
+          from: executed.from as Square,
+          to: executed.to as Square,
+        };
+        const existingNext = current.moves[current.index];
+        const nextLine: ExplorerLineState =
+          existingNext &&
+          existingNext.san === nextMove.san &&
+          existingNext.from === nextMove.from &&
+          existingNext.to === nextMove.to
+            ? { ...current, index: current.index + 1 }
+            : {
+                fens: [...current.fens.slice(0, current.index + 1), executed.after],
+                moves: [...current.moves.slice(0, current.index), nextMove],
+                index: current.index + 1,
+              };
+        commitLine(nextLine);
+        clearSelection();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [commitLine, clearSelection]
+  );
 
-  const handleResetBoard = () => {
-    setFenHistory([new Chess().fen()]);
-    setSanPath([]);
-    setSelectedSquare(null);
-    setLegalMoves([]);
-  };
+  const handleJumpToIndex = useCallback(
+    (targetIndex: number) => {
+      const current = lineRef.current;
+      const clamped = Math.max(0, Math.min(current.fens.length - 1, targetIndex));
+      if (clamped === current.index) return;
+      commitLine({ ...current, index: clamped });
+      clearSelection();
+    },
+    [commitLine, clearSelection]
+  );
+
+  const handleStepBack = useCallback(() => {
+    if (lineRef.current.index <= 0) return;
+    handleJumpToIndex(lineRef.current.index - 1);
+  }, [handleJumpToIndex]);
+
+  const handleStepForward = useCallback(() => {
+    const current = lineRef.current;
+    if (current.index >= current.fens.length - 1) return;
+    handleJumpToIndex(current.index + 1);
+  }, [handleJumpToIndex]);
+
+  const handleResetBoard = useCallback(() => {
+    commitLine({ fens: [new Chess().fen()], moves: [], index: 0 });
+    clearSelection();
+  }, [commitLine, clearSelection]);
+
+  useMoveNavigationKeys({
+    onPrevMove: handleStepBack,
+    onNextMove: handleStepForward,
+  });
 
   const handleBackfill = async () => {
     if (!authToken || isBackfilling) return;
@@ -243,6 +309,14 @@ export const ExplorerPage: React.FC = () => {
 
   const customSquareStyles = useMemo(() => {
     const styles: Record<string, React.CSSProperties> = {};
+    if (viewedMove) {
+      styles[viewedMove.from] = {
+        backgroundColor: "rgba(6, 182, 212, 0.22)",
+      };
+      styles[viewedMove.to] = {
+        backgroundColor: "rgba(6, 182, 212, 0.32)",
+      };
+    }
     if (selectedSquare) {
       styles[selectedSquare] = {
         backgroundColor: "rgba(6, 182, 212, 0.45)",
@@ -259,7 +333,7 @@ export const ExplorerPage: React.FC = () => {
       };
     });
     return styles;
-  }, [selectedSquare, legalMoves, boardChess]);
+  }, [viewedMove, selectedSquare, legalMoves, boardChess]);
 
   const handleSidebarItemClick = (id: string) => {
     const target = id.toLowerCase();
@@ -437,8 +511,45 @@ export const ExplorerPage: React.FC = () => {
             </div>
 
             <div className="rounded-xl bg-[#0c101a]/95 border border-zinc-800/80 px-3 py-2 flex items-center justify-between gap-2 shadow-md">
-              <div className="text-xs font-mono text-zinc-400 truncate">
-                {sanPath.length > 0 ? sanPath.join(" ") : "Starting Position"}
+              <div className="text-xs font-mono text-zinc-400 flex items-center gap-1 min-w-0 flex-1 overflow-x-auto">
+                {line.moves.length > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleJumpToIndex(0)}
+                      className={`px-1.5 py-0.5 rounded transition shrink-0 cursor-pointer ${
+                        line.index === 0
+                          ? "bg-cyan-500/20 text-cyan-300 font-bold"
+                          : "text-zinc-500 hover:text-zinc-300"
+                      }`}
+                    >
+                      Start
+                    </button>
+                    {line.moves.map((mv, idx) => {
+                      const targetIdx = idx + 1;
+                      const isCurrent = line.index === targetIdx;
+                      const isFuture = targetIdx > line.index;
+                      return (
+                        <button
+                          key={`${idx}-${mv.san}`}
+                          type="button"
+                          onClick={() => handleJumpToIndex(targetIdx)}
+                          className={`px-1 py-0.5 rounded transition shrink-0 cursor-pointer ${
+                            isCurrent
+                              ? "bg-cyan-500/20 text-cyan-300 font-bold"
+                              : isFuture
+                              ? "text-zinc-500 hover:text-zinc-300"
+                              : "text-zinc-300 hover:text-white"
+                          }`}
+                        >
+                          {idx % 2 === 0 ? `${Math.floor(idx / 2) + 1}.${mv.san}` : mv.san}
+                        </button>
+                      );
+                    })}
+                  </>
+                ) : (
+                  <span>Starting Position</span>
+                )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
@@ -453,20 +564,35 @@ export const ExplorerPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleStepBack}
-                  disabled={fenHistory.length <= 1}
-                  className="px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1"
+                  disabled={!canGoBack}
+                  title="Previous Move (Left Arrow)"
+                  aria-label="Previous Move"
+                  className="px-2 sm:px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
-                  <span>Back</span>
+                  <span className="hidden sm:inline">Back</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStepForward}
+                  disabled={!canGoForward}
+                  title="Next Move (Right Arrow)"
+                  aria-label="Next Move"
+                  className="px-2 sm:px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1"
+                >
+                  <span className="hidden sm:inline">Next</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={handleResetBoard}
-                  disabled={fenHistory.length <= 1}
-                  className="px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1"
+                  disabled={line.moves.length === 0}
+                  title="Reset Board"
+                  aria-label="Reset Board"
+                  className="px-2 sm:px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer flex items-center gap-1"
                 >
                   <RotateCcw className="h-3 w-3" />
-                  <span>Reset</span>
+                  <span className="hidden sm:inline">Reset</span>
                 </button>
               </div>
             </div>

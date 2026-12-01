@@ -20,16 +20,17 @@ import {
   Users,
   Wifi,
   WifiOff,
-  X,
   Zap,
 } from "lucide-react";
 import Sidebar from "../components/Sidebar/Sidebar";
 import PlayerCard from "../components/chess/PlayerCard";
 import NotationLedger from "../components/chess/NotationLedger";
+import GameOverModal from "../models/GameOverModal";
 import { chessSound } from "../services/chessSoundService";
 import type { EvaluatedMove } from "../services/stockfishService";
 import { useCurrentPlayer } from "../hooks/useAuth";
 import { usePlayBoardLayout } from "../hooks/usePlayBoardLayout";
+import { useMoveNavigationKeys } from "../hooks/useMoveNavigationKeys";
 import { useOutsideClick } from "../hooks/useOutsideClick";
 import {
   createChallengeGame,
@@ -95,6 +96,10 @@ export const PvpPlayPage: React.FC = () => {
     color: "w" | "b";
   } | null>(null);
   const [reviewMoveIdx, setReviewMoveIdx] = useState<number | null>(null);
+  const reviewMoveIdxRef = useRef<number | null>(reviewMoveIdx);
+  useEffect(() => {
+    reviewMoveIdxRef.current = reviewMoveIdx;
+  }, [reviewMoveIdx]);
   const [showGameOverModal, setShowGameOverModal] = useState(false);
 
   const isLiveMatchView = Boolean(gameId && snapshot && snapshot.status !== "created");
@@ -172,6 +177,7 @@ export const PvpPlayPage: React.FC = () => {
       if (!isUnchangedState) {
         setSelectedSquare(null);
         setLegalMoves([]);
+        reviewMoveIdxRef.current = null;
         setReviewMoveIdx(null);
       }
 
@@ -376,6 +382,48 @@ export const PvpPlayPage: React.FC = () => {
     reviewMoveIdx === null || reviewMoveIdx === reconstructed.moves.length - 1;
   const displayedFen =
     reconstructed.fens[activePlyIndex + 1] || snapshot?.fen || new Chess().fen();
+  const viewedMove =
+    activePlyIndex >= 0 ? (reconstructed.moves[activePlyIndex] ?? null) : null;
+
+  const navigateToPly = useCallback(
+    (targetIdx: number) => {
+      const totalMoves = reconstructed.moves.length;
+      const clampedIdx = Math.max(-1, Math.min(totalMoves - 1, targetIdx));
+      const nextReviewIdx = clampedIdx >= totalMoves - 1 ? null : clampedIdx;
+      reviewMoveIdxRef.current = nextReviewIdx;
+      setReviewMoveIdx(nextReviewIdx);
+      setPendingPromotion(null);
+      clearSelection();
+    },
+    [reconstructed.moves.length, clearSelection]
+  );
+
+  const handlePrevMove = useCallback(() => {
+    const totalMoves = reconstructed.moves.length;
+    const currentIdx =
+      reviewMoveIdxRef.current !== null ? reviewMoveIdxRef.current : totalMoves - 1;
+    if (currentIdx > -1) {
+      navigateToPly(currentIdx - 1);
+    }
+  }, [reconstructed.moves.length, navigateToPly]);
+
+  const handleNextMove = useCallback(() => {
+    if (reviewMoveIdxRef.current === null) return;
+    const totalMoves = reconstructed.moves.length;
+    const currentIdx = reviewMoveIdxRef.current;
+    if (currentIdx < totalMoves - 1) {
+      navigateToPly(currentIdx + 1);
+    }
+  }, [reconstructed.moves.length, navigateToPly]);
+
+  useMoveNavigationKeys({
+    enabled:
+      isLiveMatchView &&
+      !pendingPromotion &&
+      !(snapshot?.status === "completed" && showGameOverModal),
+    onPrevMove: handlePrevMove,
+    onNextMove: handleNextMove,
+  });
 
   const playerSide: "w" | "b" | null = useMemo(() => {
     if (!snapshot || !userId) return null;
@@ -594,15 +642,15 @@ export const PvpPlayPage: React.FC = () => {
 
   const customSquareStyles = useMemo(() => {
     const styles: Record<string, React.CSSProperties> = {};
+    if (viewedMove) {
+      styles[viewedMove.from] = { backgroundColor: "rgba(6, 182, 212, 0.22)" };
+      styles[viewedMove.to] = { backgroundColor: "rgba(6, 182, 212, 0.32)" };
+    }
     if (selectedSquare) {
       styles[selectedSquare] = {
         backgroundColor: "rgba(6, 182, 212, 0.45)",
         boxShadow: "inset 0 0 0 2px #00bcd4",
       };
-    }
-    if (reconstructed.lastMove && isViewingLatest) {
-      styles[reconstructed.lastMove.from] = { backgroundColor: "rgba(6, 182, 212, 0.22)" };
-      styles[reconstructed.lastMove.to] = { backgroundColor: "rgba(6, 182, 212, 0.32)" };
     }
     legalMoves.forEach((sq) => {
       const hasPiece = liveChess.get(sq);
@@ -614,7 +662,7 @@ export const PvpPlayPage: React.FC = () => {
       };
     });
     return styles;
-  }, [selectedSquare, reconstructed.lastMove, isViewingLatest, legalMoves, liveChess]);
+  }, [viewedMove, selectedSquare, legalMoves, liveChess]);
 
   const handleSidebarItemClick = (id: string) => {
     const target = id.toLowerCase();
@@ -992,56 +1040,6 @@ export const PvpPlayPage: React.FC = () => {
                           })}
                         </div>
                       )}
-
-                      {/* Completed Overlay */}
-                      {snapshot.status === "completed" && showGameOverModal && (
-                        <div className="absolute inset-0 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center p-4 text-center z-20 rounded-xl">
-                          <button
-                            type="button"
-                            onClick={() => setShowGameOverModal(false)}
-                            className="absolute top-3 right-3 p-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-400 hover:text-white cursor-pointer"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                          <h3 className="text-lg font-extrabold text-white">
-                            {snapshot.result === "1/2-1/2" ? "Draw" : "Game Over"}
-                          </h3>
-                          <p className="text-xs font-semibold text-cyan-300 mt-1">
-                            {snapshot.result} • {snapshot.termination}
-                          </p>
-                          {snapshot.rated && (
-                            <div className="mt-2 text-xs text-zinc-300 space-x-3">
-                              <span>
-                                {snapshot.white.name}: {snapshot.white.rating} (
-                                {(snapshot.white.ratingDelta ?? 0) >= 0 ? "+" : ""}
-                                {snapshot.white.ratingDelta ?? 0})
-                              </span>
-                              <span>
-                                {snapshot.black.name}: {snapshot.black.rating} (
-                                {(snapshot.black.ratingDelta ?? 0) >= 0 ? "+" : ""}
-                                {snapshot.black.ratingDelta ?? 0})
-                              </span>
-                            </div>
-                          )}
-                          <div className="mt-4 flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => navigate(`/games/${snapshot.gameId}`)}
-                              className="px-4 py-2 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <Eye className="h-3.5 w-3.5" />
-                              <span>Review & Analyze</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => navigate("/pvp", { state: location.state })}
-                              className="px-4 py-2 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-xs font-bold cursor-pointer"
-                            >
-                              New Match
-                            </button>
-                          </div>
-                        </div>
-                      )}
                     </div>
                   </div>
 
@@ -1111,16 +1109,14 @@ export const PvpPlayPage: React.FC = () => {
                     className="flex-1 min-h-0 max-h-[280px] lg:max-h-none"
                     moves={reconstructed.moves}
                     currentMoveIndex={activePlyIndex}
-                    onSelectMove={(idx) =>
-                      setReviewMoveIdx(idx >= reconstructed.moves.length - 1 ? null : idx)
-                    }
+                    onSelectMove={navigateToPly}
                     result={snapshot.result}
                   />
 
                   {!isViewingLatest && (
                     <button
                       type="button"
-                      onClick={() => setReviewMoveIdx(null)}
+                      onClick={() => navigateToPly(reconstructed.moves.length - 1)}
                       className="w-full py-2 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-xs font-bold text-cyan-200 cursor-pointer shrink-0 transition"
                     >
                       Return to Live Position
@@ -1188,6 +1184,21 @@ export const PvpPlayPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {snapshot && snapshot.status === "completed" && (
+        <GameOverModal
+          isOpen={showGameOverModal}
+          resultScore={snapshot.result}
+          termination={snapshot.termination}
+          viewerColor={playerSide}
+          rated={snapshot.rated}
+          reviewLabel="Review Match"
+          newMatchLabel="New Match"
+          onReview={() => navigate(`/games/${snapshot.gameId}`)}
+          onNewMatch={() => navigate("/pvp", { state: location.state })}
+          onClose={() => setShowGameOverModal(false)}
+        />
+      )}
     </div>
   );
 };

@@ -93,6 +93,7 @@ export const BoardControls: React.FC<BoardControlsProps> = ({
           type="button"
           onClick={onPrevMove}
           disabled={!canGoBack}
+          title="Previous Move (Left Arrow)"
           aria-label="Previous Move"
           className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800/60 disabled:opacity-30 disabled:hover:bg-transparent transition cursor-pointer"
         >
@@ -118,6 +119,7 @@ export const BoardControls: React.FC<BoardControlsProps> = ({
           type="button"
           onClick={onNextMove}
           disabled={!canGoForward}
+          title="Next Move (Right Arrow)"
           aria-label="Next Move"
           className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800/60 disabled:opacity-30 disabled:hover:bg-transparent transition cursor-pointer"
         >
