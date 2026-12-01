@@ -14,6 +14,8 @@ interface PlayerCardProps {
   capturedPieces?: string[];
   isActiveTurn?: boolean;
   clockMs?: number;
+  /** Play mode shows only player name, rating, and clock time. */
+  minimal?: boolean;
 }
 
 function formatClockDisplay(ms: number): string {
@@ -40,9 +42,47 @@ export const PlayerCard: React.FC<PlayerCardProps> = ({
   capturedPieces = [],
   isActiveTurn = false,
   clockMs,
+  minimal = false,
 }) => {
   const isWhite = side === "White";
   const displayTitle = bot ? bot.name : playerName || side;
+
+  if (minimal) {
+    return (
+      <div
+        className={`flex items-center justify-between gap-3 py-2 px-3.5 rounded-xl bg-[#0c101a]/95 border transition-all duration-200 select-none ${
+          isActiveTurn
+            ? "border-cyan-500/50 shadow-md shadow-cyan-500/10 bg-[#101626]/95"
+            : "border-zinc-800/80"
+        }`}
+      >
+        <div className="flex items-baseline gap-2 min-w-0">
+          <span className="text-sm sm:text-base font-bold text-white tracking-wide truncate">
+            {displayTitle}
+          </span>
+          {rating !== undefined && (
+            <span className="text-xs sm:text-sm font-mono font-semibold text-zinc-400 shrink-0">
+              {rating}
+            </span>
+          )}
+        </div>
+
+        {clockMs !== undefined && (
+          <div
+            className={`px-3 py-0.5 rounded-lg font-mono text-sm sm:text-base font-extrabold tracking-wider border transition-colors shrink-0 ${
+              clockMs < 20_000 && isActiveTurn
+                ? "bg-rose-500/20 border-rose-500/50 text-rose-300 animate-pulse"
+                : isActiveTurn
+                ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-200"
+                : "bg-[#141926] border-zinc-800 text-zinc-400"
+            }`}
+          >
+            {formatClockDisplay(clockMs)}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
