@@ -6,8 +6,14 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc && node -e \"const fs = require('fs'); fs.cpSync('src/migrations', 'dist/migrations', { recursive: true });\"",
+    "build": "tsc",
     "start": "node dist/index.js",
+    "migrate:create": "node-pg-migrate create -f migrate.config.json",
+    "migrate:up": "tsx src/migrations/cli.ts up",
+    "migrate:down": "tsx src/migrations/cli.ts down",
+    "migrate:redo": "tsx src/migrations/cli.ts redo",
+    "migrate:status": "tsx src/migrations/cli.ts status",
+    "migrate:dry-run": "tsx src/migrations/cli.ts dry-run",
     "test": "npm run build && node --test dist/**/*.test.js"
   },
   "dependencies": {
@@ -22,6 +28,7 @@
     "google-auth-library": "^11.1.0",
     "ioredis": "^5.11.1",
     "jsonwebtoken": "^9.0.3",
+    "node-pg-migrate": "^9.0.0",
     "nodemailer": "^10.0.16",
     "pg": "^8.13.3",
     "socket.io": "^4.8.4",

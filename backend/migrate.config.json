@@ -1,0 +1,9 @@
+{
+  "migrations-dir": "migrations",
+  "migrations-table": "pgmigrations",
+  "migration-file-language": "sql",
+  "migration-filename-format": "utc",
+  "check-order": true,
+  "single-transaction": true,
+  "ignore-pattern": "\\..*"
+}

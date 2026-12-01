@@ -1,87 +1,302 @@
 import fs from "fs";
 import path from "path";
-import crypto from "crypto";
 import { fileURLToPath } from "url";
+import pg from "pg";
+import { runner as nodePgMigrateRunner } from "node-pg-migrate";
 import { pool } from "../config/db.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const MIGRATION_FILE_PATTERN = /^(\d+)_.*\.sql$/;
-const MIGRATION_LOCK_KEY = 8842091;
+export const MIGRATIONS_DIR = path.resolve(__dirname, "../../migrations");
+export const MIGRATIONS_TABLE = "pgmigrations";
+export const MIGRATIONS_SCHEMA = "public";
+const MIGRATION_FILE_PATTERN = /^\d+_.*\.(sql|ts|js|mts|mjs|cts|cjs)$/i;
+
+export interface MigrationRunOptions {
+  dryRun?: boolean;
+  count?: number;
+  file?: string;
+  verbose?: boolean;
+  fake?: boolean;
+}
+
+export interface MigrationStatusEntry {
+  name: string;
+  filename: string;
+  status: "applied" | "pending";
+  runOn: string | null;
+}
+
+export interface MigrationStatusReport {
+  migrationsDir: string;
+  targetHost: string;
+  entries: MigrationStatusEntry[];
+  untrackedApplied: Array<{ name: string; runOn: string }>;
+}
+
+function isLocalConnectionUrl(url: string): boolean {
+  return /localhost|127\.0\.0\.1/.test(url);
+}
 
 /**
- * Execute all unapplied numbered SQL migrations (e.g., 001_init.sql, 002_games.sql)
- * inside individual transactions under a PostgreSQL advisory lock.
+ * Prefer DIRECT_DATABASE_URL (Neon unpooled endpoint) for DDL & advisory locks,
+ * falling back to DATABASE_URL when not set.
  */
-export async function runMigrations(): Promise<string[]> {
+function resolveMigrationConnectionString(): string | null {
+  return (
+    process.env.DIRECT_DATABASE_URL?.trim() ||
+    process.env.DATABASE_URL?.trim() ||
+    null
+  );
+}
+
+async function withMigrationClient<T>(fn: (client: pg.ClientBase) => Promise<T>): Promise<T> {
+  const directUrl = process.env.DIRECT_DATABASE_URL?.trim();
+  if (directUrl) {
+    const client = new pg.Client({
+      connectionString: directUrl,
+      ssl: isLocalConnectionUrl(directUrl) ? undefined : { rejectUnauthorized: false },
+    });
+    await client.connect();
+    try {
+      return await fn(client);
+    } finally {
+      await client.end();
+    }
+  }
+
   const client = await pool.connect();
-  const appliedNow: string[] = [];
-  let lockAcquired = false;
-
   try {
-    await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
-    lockAcquired = true;
-
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS schema_migrations (
-        id SERIAL PRIMARY KEY,
-        filename VARCHAR(255) UNIQUE NOT NULL,
-        checksum VARCHAR(64) NOT NULL,
-        applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-
-    const appliedRes = await client.query<{ filename: string; checksum: string }>(
-      "SELECT filename, checksum FROM schema_migrations"
-    );
-    const appliedMap = new Map(appliedRes.rows.map((r) => [r.filename, r.checksum]));
-
-    const files = fs
-      .readdirSync(__dirname)
-      .filter((name) => MIGRATION_FILE_PATTERN.test(name))
-      .sort((a, b) => {
-        const numA = parseInt(a.match(MIGRATION_FILE_PATTERN)?.[1] || "0", 10);
-        const numB = parseInt(b.match(MIGRATION_FILE_PATTERN)?.[1] || "0", 10);
-        return numA !== numB ? numA - numB : a.localeCompare(b);
-      });
-
-    for (const filename of files) {
-      const fullPath = path.join(__dirname, filename);
-      const sql = fs.readFileSync(fullPath, "utf-8");
-      const checksum = crypto.createHash("sha256").update(sql).digest("hex");
-
-      const existingChecksum = appliedMap.get(filename);
-      if (existingChecksum) {
-        if (existingChecksum !== checksum) {
-          console.warn(
-            `[migrations] Warning: ${filename} checksum changed after it was applied. Skipping re-execution.`
-          );
-        }
-        continue;
-      }
-
-      await client.query("BEGIN");
-      try {
-        await client.query(sql);
-        await client.query(
-          "INSERT INTO schema_migrations (filename, checksum) VALUES ($1, $2)",
-          [filename, checksum]
-        );
-        await client.query("COMMIT");
-        appliedNow.push(filename);
-        console.log(`[migrations] Applied ${filename}`);
-      } catch (err) {
-        await client.query("ROLLBACK");
-        throw new Error(`Migration ${filename} failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-
-    return appliedNow;
+    return await fn(client);
   } finally {
-    if (lockAcquired) {
-      await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]).catch(() => undefined);
-    }
     client.release();
   }
+}
+
+/**
+ * Reconcile any legacy `schema_migrations` records (from the pre-node-pg-migrate runner)
+ * into `pgmigrations` so existing local and Neon databases upgrade seamlessly without
+ * re-running already-applied SQL files.
+ */
+export async function reconcileLegacyMigrations(client: pg.ClientBase): Promise<string[]> {
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS "${MIGRATIONS_SCHEMA}"."${MIGRATIONS_TABLE}" (
+      id SERIAL PRIMARY KEY,
+      name VARCHAR(255) NOT NULL,
+      run_on TIMESTAMP NOT NULL
+    );
+  `);
+
+  const legacyCheck = await client.query<{ reg: string | null }>(
+    `SELECT to_regclass('public.schema_migrations')::text AS reg`
+  );
+  if (!legacyCheck.rows[0]?.reg) {
+    return [];
+  }
+
+  const [legacyRows, existingRows] = await Promise.all([
+    client.query<{ filename: string; applied_at: Date }>(
+      `SELECT filename, applied_at FROM public.schema_migrations ORDER BY id ASC`
+    ),
+    client.query<{ name: string }>(
+      `SELECT name FROM "${MIGRATIONS_SCHEMA}"."${MIGRATIONS_TABLE}"`
+    ),
+  ]);
+
+  const recorded = new Set(existingRows.rows.map((r) => r.name));
+  const reconciled: string[] = [];
+
+  for (const row of legacyRows.rows) {
+    const baseName = row.filename.replace(/\.sql$/i, "");
+    const normalizedName = baseName === "init" ? "001_init" : baseName;
+
+    if (!recorded.has(normalizedName)) {
+      await client.query(
+        `INSERT INTO "${MIGRATIONS_SCHEMA}"."${MIGRATIONS_TABLE}" (name, run_on) VALUES ($1, $2)`,
+        [normalizedName, row.applied_at]
+      );
+      recorded.add(normalizedName);
+      reconciled.push(normalizedName);
+    }
+  }
+
+  return reconciled;
+}
+
+function createSilentOrConsoleLogger(verbose = false) {
+  return {
+    debug: verbose ? (msg: string) => console.debug(msg) : undefined,
+    info: verbose ? (msg: string) => console.info(msg) : () => undefined,
+    warn: (msg: string) => console.warn(msg),
+    error: (msg: string) => console.error(msg),
+  };
+}
+
+/**
+ * Run all pending forward (`up`) migrations using node-pg-migrate.
+ * Safe for parallel test suites (`advisoryLockMode: "wait"`) and Neon Postgres.
+ */
+export async function runMigrations(options: MigrationRunOptions = {}): Promise<string[]> {
+  return withMigrationClient(async (client) => {
+    if (!options.dryRun) {
+      await reconcileLegacyMigrations(client);
+    }
+
+    const applied = await nodePgMigrateRunner({
+      dbClient: client,
+      dir: MIGRATIONS_DIR,
+      migrationsTable: MIGRATIONS_TABLE,
+      migrationsSchema: MIGRATIONS_SCHEMA,
+      schema: MIGRATIONS_SCHEMA,
+      direction: "up",
+      checkOrder: true,
+      singleTransaction: true,
+      advisoryLockMode: "wait",
+      ignorePattern: "\\..*",
+      verbose: Boolean(options.verbose),
+      dryRun: Boolean(options.dryRun),
+      fake: Boolean(options.fake),
+      ...(options.count !== undefined ? { count: options.count } : {}),
+      ...(options.file ? { file: options.file } : {}),
+      logger: createSilentOrConsoleLogger(Boolean(options.verbose)),
+    });
+
+    return applied.map((m) => m.name);
+  });
+}
+
+/**
+ * Roll back applied (`down`) migrations using node-pg-migrate.
+ */
+export async function rollbackMigrations(options: MigrationRunOptions = {}): Promise<string[]> {
+  return withMigrationClient(async (client) => {
+    if (!options.dryRun) {
+      await reconcileLegacyMigrations(client);
+    }
+
+    const rolledBack = await nodePgMigrateRunner({
+      dbClient: client,
+      dir: MIGRATIONS_DIR,
+      migrationsTable: MIGRATIONS_TABLE,
+      migrationsSchema: MIGRATIONS_SCHEMA,
+      schema: MIGRATIONS_SCHEMA,
+      direction: "down",
+      count: options.count ?? 1,
+      checkOrder: true,
+      singleTransaction: true,
+      advisoryLockMode: "wait",
+      ignorePattern: "\\..*",
+      verbose: Boolean(options.verbose),
+      dryRun: Boolean(options.dryRun),
+      fake: Boolean(options.fake),
+      ...(options.file ? { file: options.file } : {}),
+      logger: createSilentOrConsoleLogger(Boolean(options.verbose)),
+    });
+
+    return rolledBack.map((m) => m.name);
+  });
+}
+
+function getNumericSortKey(filename: string): number {
+  const match = filename.match(/^(\d+)/);
+  if (!match) return 0;
+  const prefix = match[1];
+  if (prefix.length === 17) {
+    const year = prefix.slice(0, 4);
+    const month = prefix.slice(4, 6);
+    const day = prefix.slice(6, 8);
+    const hours = prefix.slice(8, 10);
+    const mins = prefix.slice(10, 12);
+    const secs = prefix.slice(12, 14);
+    const ms = prefix.slice(14, 17);
+    return new Date(`${year}-${month}-${day}T${hours}:${mins}:${secs}.${ms}Z`).valueOf();
+  }
+  return Number(prefix);
+}
+
+/**
+ * Inspect applied vs. pending migrations on the target database.
+ */
+export async function getMigrationStatus(): Promise<MigrationStatusReport> {
+  const connStr = resolveMigrationConnectionString();
+  let targetHost = `${process.env.DB_HOST || "localhost"}:${process.env.DB_PORT || 5432}/${process.env.DB_NAME || "chesscoin_dev"}`;
+  if (connStr) {
+    try {
+      const parsed = new URL(connStr);
+      targetHost = `${parsed.host}${parsed.pathname}`;
+    } catch {
+      targetHost = "configured DATABASE_URL";
+    }
+  }
+
+  const files = fs.existsSync(MIGRATIONS_DIR)
+    ? fs
+        .readdirSync(MIGRATIONS_DIR)
+        .filter((f) => MIGRATION_FILE_PATTERN.test(f) && !f.startsWith("."))
+        .sort((a, b) => {
+          const diff = getNumericSortKey(a) - getNumericSortKey(b);
+          return diff !== 0 ? diff : a.localeCompare(b);
+        })
+    : [];
+
+  return withMigrationClient(async (client) => {
+    const pgmigCheck = await client.query<{ reg: string | null }>(
+      `SELECT to_regclass('public.pgmigrations')::text AS reg`
+    );
+    const appliedMap = new Map<string, string>();
+
+    if (pgmigCheck.rows[0]?.reg) {
+      const res = await client.query<{ name: string; run_on: Date }>(
+        `SELECT name, run_on FROM "${MIGRATIONS_SCHEMA}"."${MIGRATIONS_TABLE}" ORDER BY run_on ASC, id ASC`
+      );
+      for (const row of res.rows) {
+        appliedMap.set(row.name, new Date(row.run_on).toISOString());
+      }
+    }
+
+    // Include legacy schema_migrations in read-only status reporting before first up run
+    const legacyCheck = await client.query<{ reg: string | null }>(
+      `SELECT to_regclass('public.schema_migrations')::text AS reg`
+    );
+    if (legacyCheck.rows[0]?.reg) {
+      const legacyRes = await client.query<{ filename: string; applied_at: Date }>(
+        `SELECT filename, applied_at FROM public.schema_migrations ORDER BY id ASC`
+      );
+      for (const row of legacyRes.rows) {
+        const baseName = row.filename.replace(/\.sql$/i, "");
+        const normalized = baseName === "init" ? "001_init" : baseName;
+        if (!appliedMap.has(normalized)) {
+          appliedMap.set(normalized, `${new Date(row.applied_at).toISOString()} (legacy)`);
+        }
+      }
+    }
+
+    const diskNames = new Set<string>();
+    const entries: MigrationStatusEntry[] = files.map((filename) => {
+      const name = filename.replace(/\.[^.]+$/, "");
+      diskNames.add(name);
+      const runOn = appliedMap.get(name) ?? null;
+      return {
+        name,
+        filename,
+        status: runOn ? "applied" : "pending",
+        runOn,
+      };
+    });
+
+    const untrackedApplied: Array<{ name: string; runOn: string }> = [];
+    for (const [name, runOn] of appliedMap.entries()) {
+      if (!diskNames.has(name)) {
+        untrackedApplied.push({ name, runOn });
+      }
+    }
+
+    return {
+      migrationsDir: MIGRATIONS_DIR,
+      targetHost,
+      entries,
+      untrackedApplied,
+    };
+  });
 }
