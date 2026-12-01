@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Chess, type Square } from "chess.js";
 import { Chessboard, defaultPieces } from "react-chessboard";
@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import Sidebar from "../components/Sidebar/Sidebar";
 import { useCurrentPlayer } from "../hooks/useAuth";
+import { useOutsideClick } from "../hooks/useOutsideClick";
 import {
   backfillExplorerIndex,
   fetchExplorerPosition,
@@ -41,6 +42,12 @@ export const ExplorerPage: React.FC = () => {
   const [legalMoves, setLegalMoves] = useState<Square[]>([]);
 
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const boardFrameRef = useRef<HTMLDivElement>(null);
+  const clearSelection = useCallback(() => {
+    setSelectedSquare(null);
+    setLegalMoves([]);
+  }, []);
+  useOutsideClick(boardFrameRef, Boolean(selectedSquare), clearSelection);
   const [boardLayout, setBoardLayout] = useState<{ size: number; isDesktop: boolean }>(() => {
     if (typeof window !== "undefined") {
       const h = window.innerHeight;
@@ -88,6 +95,23 @@ export const ExplorerPage: React.FC = () => {
 
   const currentFen = fenHistory[fenHistory.length - 1];
   const boardChess = useMemo(() => new Chess(currentFen), [currentFen]);
+
+  const showLegalMovesForSquare = useCallback(
+    (sq: Square): boolean => {
+      const piece = boardChess.get(sq);
+      if (piece && piece.color === boardChess.turn()) {
+        setSelectedSquare(sq);
+        setLegalMoves(
+          boardChess
+            .moves({ square: sq, verbose: true })
+            .map((m) => m.to as Square)
+        );
+        return true;
+      }
+      return false;
+    },
+    [boardChess]
+  );
 
   // Explorer stats state
   const [explorerStats, setExplorerStats] = useState<ExplorerPositionResponse | null>(null);
@@ -328,6 +352,7 @@ export const ExplorerPage: React.FC = () => {
               <div className="pointer-events-none absolute -left-8 top-1/2 -translate-y-1/2 w-40 h-40 bg-cyan-500/10 blur-[80px]" />
 
               <div
+                ref={boardFrameRef}
                 style={{ width: boardLayout.size, height: boardLayout.size }}
                 className="rounded-xl overflow-hidden shadow-2xl border border-zinc-700/60 relative"
               >
@@ -336,19 +361,33 @@ export const ExplorerPage: React.FC = () => {
                     position: currentFen,
                     boardOrientation,
                     onPieceDrop: ({ sourceSquare, targetSquare }) => {
-                      if (!targetSquare) return false;
-                      return applyMove({
+                      if (!targetSquare) {
+                        clearSelection();
+                        return false;
+                      }
+                      const ok = applyMove({
                         from: sourceSquare as Square,
                         to: targetSquare as Square,
                         promotion: "q",
                       });
+                      if (!ok) {
+                        if (sourceSquare === targetSquare) {
+                          showLegalMovesForSquare(sourceSquare as Square);
+                        } else {
+                          clearSelection();
+                        }
+                      }
+                      return ok;
                     },
+                    onPieceDrag: ({ square }) => {
+                      if (square) showLegalMovesForSquare(square as Square);
+                    },
+                    onPieceDragCancel: clearSelection,
                     onSquareClick: ({ square }) => {
                       const sq = square as Square;
                       if (selectedSquare) {
                         if (selectedSquare === sq) {
-                          setSelectedSquare(null);
-                          setLegalMoves([]);
+                          clearSelection();
                           return;
                         }
                         if (
@@ -360,16 +399,13 @@ export const ExplorerPage: React.FC = () => {
                         ) {
                           return;
                         }
+                        if (showLegalMovesForSquare(sq)) {
+                          return;
+                        }
+                        clearSelection();
+                        return;
                       }
-                      const piece = boardChess.get(sq);
-                      if (piece && piece.color === boardChess.turn()) {
-                        setSelectedSquare(sq);
-                        setLegalMoves(
-                          boardChess
-                            .moves({ square: sq, verbose: true })
-                            .map((m) => m.to as Square)
-                        );
-                      }
+                      showLegalMovesForSquare(sq);
                     },
                     pieces: defaultPieces,
                     boardStyle: {

@@ -8,6 +8,7 @@ import {
   Clock,
   Copy,
   Eye,
+  Flag,
   Flame,
   Handshake,
   Hourglass,
@@ -25,10 +26,11 @@ import {
 import Sidebar from "../components/Sidebar/Sidebar";
 import PlayerCard from "../components/chess/PlayerCard";
 import NotationLedger from "../components/chess/NotationLedger";
-import BoardControls from "../components/chess/BoardControls";
 import { chessSound } from "../services/chessSoundService";
 import type { EvaluatedMove } from "../services/stockfishService";
 import { useCurrentPlayer } from "../hooks/useAuth";
+import { usePlayBoardLayout } from "../hooks/usePlayBoardLayout";
+import { useOutsideClick } from "../hooks/useOutsideClick";
 import {
   createChallengeGame,
   fetchActivePvpGame,
@@ -59,7 +61,7 @@ export const PvpPlayPage: React.FC = () => {
   const { userId, user } = player;
 
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [isFocusMode, setIsFocusMode] = useState(false);
+  const [confirmResign, setConfirmResign] = useState(false);
 
   // Lobby state
   const initialTc = searchParams.get("tc") || "180+0";
@@ -93,8 +95,19 @@ export const PvpPlayPage: React.FC = () => {
     color: "w" | "b";
   } | null>(null);
   const [reviewMoveIdx, setReviewMoveIdx] = useState<number | null>(null);
-  const [isPlayingReplay, setIsPlayingReplay] = useState(false);
   const [showGameOverModal, setShowGameOverModal] = useState(false);
+
+  const isLiveMatchView = Boolean(gameId && snapshot && snapshot.status !== "created");
+  const matchWorkspaceRef = useRef<HTMLDivElement>(null);
+  const boardFrameRef = useRef<HTMLDivElement>(null);
+  const boardLayout = usePlayBoardLayout(matchWorkspaceRef, isLiveMatchView);
+
+  const clearSelection = useCallback(() => {
+    setSelectedSquare(null);
+    setLegalMoves([]);
+  }, []);
+
+  useOutsideClick(boardFrameRef, Boolean(selectedSquare), clearSelection);
 
   // Live clock display synced to monotonic performance.now() + calibrated server offset
   const [displayClocks, setDisplayClocks] = useState<{ white: number; black: number }>({
@@ -321,8 +334,6 @@ export const PvpPlayPage: React.FC = () => {
     const chess = new Chess(snapshotInitialFen);
     const fens: string[] = [chess.fen()];
     const moves: EvaluatedMove[] = [];
-    const capturedByWhite: string[] = [];
-    const capturedByBlack: string[] = [];
 
     const decoded = snapshotTcn ? decodeTCN(snapshotTcn) : [];
     for (let i = 0; i < decoded.length; i++) {
@@ -334,12 +345,6 @@ export const PvpPlayPage: React.FC = () => {
         ...(raw.promotion ? { promotion: raw.promotion } : {}),
       });
       if (!executed) break;
-
-      if (executed.captured) {
-        const sym = executed.captured.toUpperCase();
-        if (executed.color === "w") capturedByWhite.push(sym);
-        else capturedByBlack.push(sym);
-      }
 
       moves.push({
         moveNumber: Math.floor(i / 2) + 1,
@@ -361,8 +366,6 @@ export const PvpPlayPage: React.FC = () => {
     return {
       moves,
       fens,
-      capturedByWhite,
-      capturedByBlack,
       lastMove: last ? { from: last.from as Square, to: last.to as Square } : null,
     };
   }, [snapshotInitialFen, snapshotTcn]);
@@ -438,7 +441,7 @@ export const PvpPlayPage: React.FC = () => {
     }): boolean => {
       if (!isMyTurn || pendingPromotion) return false;
       if (!targetSquare) {
-        showLegalMovesForSquare(sourceSquare as Square);
+        clearSelection();
         return false;
       }
       const fromSq = sourceSquare as Square;
@@ -448,32 +451,45 @@ export const PvpPlayPage: React.FC = () => {
         .moves({ square: fromSq, verbose: true })
         .some((m) => m.to === toSq);
       if (!legal) {
-        showLegalMovesForSquare(fromSq);
+        if (fromSq === toSq) {
+          showLegalMovesForSquare(fromSq);
+        } else {
+          clearSelection();
+        }
         return false;
       }
 
       if (isPromotionMove(fromSq, toSq)) {
         setPendingPromotion({ from: fromSq, to: toSq, color: liveChess.turn() });
-        setSelectedSquare(null);
-        setLegalMoves([]);
+        clearSelection();
         return false;
       }
 
       return sendMoveToServer(fromSq, toSq);
     },
-    [isMyTurn, pendingPromotion, liveChess, isPromotionMove, sendMoveToServer, showLegalMovesForSquare]
+    [
+      isMyTurn,
+      pendingPromotion,
+      liveChess,
+      isPromotionMove,
+      sendMoveToServer,
+      showLegalMovesForSquare,
+      clearSelection,
+    ]
   );
 
   const onSquareClick = useCallback(
     ({ square }: { square: string }) => {
-      if (!isMyTurn || pendingPromotion) return;
+      if (!isMyTurn || pendingPromotion) {
+        clearSelection();
+        return;
+      }
       const sq = square as Square;
       const piece = liveChess.get(sq);
 
       if (selectedSquare) {
         if (selectedSquare === sq) {
-          setSelectedSquare(null);
-          setLegalMoves([]);
+          clearSelection();
           return;
         }
         const isLegalTarget = liveChess
@@ -483,13 +499,20 @@ export const PvpPlayPage: React.FC = () => {
         if (isLegalTarget) {
           if (isPromotionMove(selectedSquare, sq)) {
             setPendingPromotion({ from: selectedSquare, to: sq, color: liveChess.turn() });
-            setSelectedSquare(null);
-            setLegalMoves([]);
+            clearSelection();
             return;
           }
           sendMoveToServer(selectedSquare, sq);
           return;
         }
+
+        if (piece && piece.color === liveChess.turn()) {
+          showLegalMovesForSquare(sq);
+          return;
+        }
+
+        clearSelection();
+        return;
       }
 
       if (piece && piece.color === liveChess.turn()) {
@@ -504,24 +527,15 @@ export const PvpPlayPage: React.FC = () => {
       isPromotionMove,
       sendMoveToServer,
       showLegalMovesForSquare,
+      clearSelection,
     ]
   );
 
-  // Auto-replay timer when reviewing moves
   useEffect(() => {
-    if (!isPlayingReplay) return;
-    const timer = setInterval(() => {
-      setReviewMoveIdx((prev) => {
-        const cur = prev ?? -1;
-        if (cur >= reconstructed.moves.length - 1) {
-          setIsPlayingReplay(false);
-          return prev;
-        }
-        return cur + 1;
-      });
-    }, 900);
-    return () => clearInterval(timer);
-  }, [isPlayingReplay, reconstructed.moves.length]);
+    if (!confirmResign) return;
+    const timer = setTimeout(() => setConfirmResign(false), 3000);
+    return () => clearTimeout(timer);
+  }, [confirmResign]);
 
   const handleJoinQueue = () => {
     if (!authToken) {
@@ -616,11 +630,9 @@ export const PvpPlayPage: React.FC = () => {
 
   return (
     <div className="flex h-screen w-full bg-[#07090e] text-white overflow-hidden selection:bg-cyan-500/30 selection:text-cyan-200 font-sans">
-      {!isFocusMode && (
-        <div className="hidden md:flex shrink-0">
-          <Sidebar activeItem="play" onItemClick={handleSidebarItemClick} user={user} />
-        </div>
-      )}
+      <div className="hidden md:flex shrink-0">
+        <Sidebar activeItem="play" onItemClick={handleSidebarItemClick} user={user} />
+      </div>
 
       {mobileSidebarOpen && (
         <div
@@ -644,8 +656,16 @@ export const PvpPlayPage: React.FC = () => {
         />
       </div>
 
-      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-y-auto">
-        <header className="flex items-center justify-between px-4 py-2.5 border-b border-zinc-800/80 bg-[#080b11] shrink-0">
+      <div
+        className={`flex-1 flex flex-col min-w-0 h-screen ${
+          isLiveMatchView ? "overflow-y-auto lg:overflow-hidden" : "overflow-y-auto"
+        }`}
+      >
+        <header
+          className={`${
+            isLiveMatchView ? "flex md:hidden" : "flex"
+          } items-center justify-between px-4 py-2.5 border-b border-zinc-800/80 bg-[#080b11] shrink-0`}
+        >
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -837,7 +857,10 @@ export const PvpPlayPage: React.FC = () => {
           </div>
         ) : (
           /* LIVE MATCH ROOM (/pvp/:gameId) */
-          <div className="flex-1 flex flex-col lg:flex-row items-center justify-center gap-5 p-3 sm:p-5">
+          <div
+            ref={matchWorkspaceRef}
+            className="flex-1 min-h-0 flex flex-col lg:flex-row items-center justify-center gap-5 xl:gap-7 p-3 sm:p-4 lg:py-4 lg:px-6"
+          >
             {!snapshot ? (
               <div className="flex flex-col items-center gap-3 text-zinc-400">
                 <Loader2 className="h-7 w-7 animate-spin text-cyan-400" />
@@ -891,27 +914,16 @@ export const PvpPlayPage: React.FC = () => {
               </div>
             ) : (
               <>
-                <div className="flex flex-col items-center space-y-2 w-full max-w-[520px]">
+                <div
+                  className="flex flex-col items-center space-y-2 shrink-0"
+                  style={{ width: boardLayout.boardSize + 18 }}
+                >
                   <div className="w-full">
                     <PlayerCard
+                      minimal
                       side={topColor === "w" ? "White" : "Black"}
                       playerName={topColor === "w" ? snapshot.white.name : snapshot.black.name}
                       rating={topColor === "w" ? snapshot.white.rating : snapshot.black.rating}
-                      badgeLabel={playerSide === topColor ? "You" : undefined}
-                      connectionStatus={
-                        snapshot.status === "active" && activePresence
-                          ? (topColor === "w"
-                              ? activePresence.whiteOnline
-                              : activePresence.blackOnline)
-                            ? "online"
-                            : "offline"
-                          : undefined
-                      }
-                      capturedPieces={
-                        topColor === "w"
-                          ? reconstructed.capturedByWhite
-                          : reconstructed.capturedByBlack
-                      }
                       isActiveTurn={
                         snapshot.status === "active" && snapshot.turn === topColor
                       }
@@ -919,18 +931,156 @@ export const PvpPlayPage: React.FC = () => {
                     />
                   </div>
 
+                  {/* Board */}
+                  <div className="w-full rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-2 shadow-2xl relative">
+                    <div
+                      ref={boardFrameRef}
+                      style={{ width: boardLayout.boardSize, height: boardLayout.boardSize }}
+                      className="rounded-xl overflow-hidden shadow-2xl border border-zinc-700/60 relative"
+                    >
+                      <Chessboard
+                        options={{
+                          position: displayedFen,
+                          boardOrientation,
+                          onPieceDrop,
+                          onSquareClick,
+                          onPieceDrag: ({ square }: { square?: string | null }) => {
+                            if (square) showLegalMovesForSquare(square as Square);
+                          },
+                          onPieceDragCancel: clearSelection,
+                          canDragPiece: ({ piece }) =>
+                            isMyTurn && piece.pieceType.startsWith(liveChess.turn()),
+                          pieces: defaultPieces,
+                          boardStyle: {
+                            width: "100%",
+                            height: "100%",
+                          },
+                          lightSquareStyle: { backgroundColor: "#cdd9e5" },
+                          darkSquareStyle: { backgroundColor: "#476685" },
+                          squareStyles: customSquareStyles,
+                          animationDurationInMs: 180,
+                          showNotation: true,
+                          darkSquareNotationStyle: { color: "#cdd9e5", fontWeight: 700, fontSize: "10px" },
+                          lightSquareNotationStyle: { color: "#476685", fontWeight: 700, fontSize: "10px" },
+                        }}
+                      />
+
+                      {/* Promotion Overlay */}
+                      {pendingPromotion && (
+                        <div
+                          className="absolute inset-0 bg-black/60 z-30 flex items-center justify-center gap-2"
+                          onClick={() => setPendingPromotion(null)}
+                        >
+                          {(["q", "r", "b", "n"] as const).map((p) => {
+                            const key = `${pendingPromotion.color}${p.toUpperCase()}` as keyof typeof defaultPieces;
+                            const PieceSvg = defaultPieces[key];
+                            return (
+                              <button
+                                key={p}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const { from, to } = pendingPromotion;
+                                  setPendingPromotion(null);
+                                  sendMoveToServer(from, to, p);
+                                }}
+                                className="w-14 h-14 p-2 rounded-xl bg-[#0c101a] border border-cyan-400 hover:bg-cyan-500/20 cursor-pointer"
+                              >
+                                <PieceSvg />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Completed Overlay */}
+                      {snapshot.status === "completed" && showGameOverModal && (
+                        <div className="absolute inset-0 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center p-4 text-center z-20 rounded-xl">
+                          <button
+                            type="button"
+                            onClick={() => setShowGameOverModal(false)}
+                            className="absolute top-3 right-3 p-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-400 hover:text-white cursor-pointer"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                          <h3 className="text-lg font-extrabold text-white">
+                            {snapshot.result === "1/2-1/2" ? "Draw" : "Game Over"}
+                          </h3>
+                          <p className="text-xs font-semibold text-cyan-300 mt-1">
+                            {snapshot.result} • {snapshot.termination}
+                          </p>
+                          {snapshot.rated && (
+                            <div className="mt-2 text-xs text-zinc-300 space-x-3">
+                              <span>
+                                {snapshot.white.name}: {snapshot.white.rating} (
+                                {(snapshot.white.ratingDelta ?? 0) >= 0 ? "+" : ""}
+                                {snapshot.white.ratingDelta ?? 0})
+                              </span>
+                              <span>
+                                {snapshot.black.name}: {snapshot.black.rating} (
+                                {(snapshot.black.ratingDelta ?? 0) >= 0 ? "+" : ""}
+                                {snapshot.black.ratingDelta ?? 0})
+                              </span>
+                            </div>
+                          )}
+                          <div className="mt-4 flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/games/${snapshot.gameId}`)}
+                              className="px-4 py-2 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              <span>Review & Analyze</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => navigate("/pvp", { state: location.state })}
+                              className="px-4 py-2 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-xs font-bold cursor-pointer"
+                            >
+                              New Match
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="w-full">
+                    <PlayerCard
+                      minimal
+                      side={bottomColor === "w" ? "White" : "Black"}
+                      playerName={bottomColor === "w" ? snapshot.white.name : snapshot.black.name}
+                      rating={bottomColor === "w" ? snapshot.white.rating : snapshot.black.rating}
+                      isActiveTurn={
+                        snapshot.status === "active" && snapshot.turn === bottomColor
+                      }
+                      clockMs={bottomColor === "w" ? displayClocks.white : displayClocks.black}
+                    />
+                  </div>
+                </div>
+
+                {/* Right Column: Moves Section */}
+                <div
+                  style={{ height: boardLayout.rightColumnHeight }}
+                  className="w-full lg:w-[290px] xl:w-[330px] shrink-0 flex flex-col gap-3 min-h-[260px] lg:min-h-0"
+                >
+                  {matchError && (
+                    <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300 shrink-0">
+                      {matchError}
+                    </div>
+                  )}
+
                   {opponentNotice && (
-                    <div className="w-full rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-1.5 text-xs text-amber-200 font-medium text-center">
+                    <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-200 font-medium text-center shrink-0">
                       {opponentNotice}
                     </div>
                   )}
 
-                  {/* Draw Offer Banner */}
                   {snapshot.status === "active" &&
                     snapshot.drawOfferBy &&
                     playerSide &&
                     snapshot.drawOfferBy !== playerSide && (
-                      <div className="w-full rounded-xl bg-amber-500/15 border border-amber-500/40 px-3 py-2 flex items-center justify-between text-xs">
+                      <div className="rounded-xl bg-amber-500/15 border border-amber-500/40 px-3 py-2 flex items-center justify-between text-xs shrink-0">
                         <span className="text-amber-200 font-semibold">
                           Opponent offered a draw
                         </span>
@@ -953,189 +1103,84 @@ export const PvpPlayPage: React.FC = () => {
                       </div>
                     )}
 
-                  {/* Board */}
-                  <div className="w-full aspect-square max-w-[500px] rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-2 shadow-2xl relative">
-                    <Chessboard
-                      options={{
-                        position: displayedFen,
-                        boardOrientation,
-                        onPieceDrop,
-                        onSquareClick,
-                        canDragPiece: ({ piece }) =>
-                          isMyTurn && piece.pieceType.startsWith(liveChess.turn()),
-                        pieces: defaultPieces,
-                        lightSquareStyle: { backgroundColor: "#cdd9e5" },
-                        darkSquareStyle: { backgroundColor: "#476685" },
-                        squareStyles: customSquareStyles,
-                        animationDurationInMs: 180,
-                        showNotation: true,
-                      }}
-                    />
-
-                    {/* Promotion Overlay */}
-                    {pendingPromotion && (
-                      <div
-                        className="absolute inset-0 bg-black/60 z-30 flex items-center justify-center gap-2"
-                        onClick={() => setPendingPromotion(null)}
-                      >
-                        {(["q", "r", "b", "n"] as const).map((p) => {
-                          const key = `${pendingPromotion.color}${p.toUpperCase()}` as keyof typeof defaultPieces;
-                          const PieceSvg = defaultPieces[key];
-                          return (
-                            <button
-                              key={p}
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const { from, to } = pendingPromotion;
-                                setPendingPromotion(null);
-                                sendMoveToServer(from, to, p);
-                              }}
-                              className="w-14 h-14 p-2 rounded-xl bg-[#0c101a] border border-cyan-400 hover:bg-cyan-500/20 cursor-pointer"
-                            >
-                              <PieceSvg />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* Completed Overlay */}
-                    {snapshot.status === "completed" && showGameOverModal && (
-                      <div className="absolute inset-0 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center p-4 text-center z-20 rounded-xl">
-                        <button
-                          type="button"
-                          onClick={() => setShowGameOverModal(false)}
-                          className="absolute top-3 right-3 p-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-400 hover:text-white cursor-pointer"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                        <h3 className="text-lg font-extrabold text-white">
-                          {snapshot.result === "1/2-1/2" ? "Draw" : "Game Over"}
-                        </h3>
-                        <p className="text-xs font-semibold text-cyan-300 mt-1">
-                          {snapshot.result} • {snapshot.termination}
-                        </p>
-                        {snapshot.rated && (
-                          <div className="mt-2 text-xs text-zinc-300 space-x-3">
-                            <span>
-                              {snapshot.white.name}: {snapshot.white.rating} (
-                              {(snapshot.white.ratingDelta ?? 0) >= 0 ? "+" : ""}
-                              {snapshot.white.ratingDelta ?? 0})
-                            </span>
-                            <span>
-                              {snapshot.black.name}: {snapshot.black.rating} (
-                              {(snapshot.black.ratingDelta ?? 0) >= 0 ? "+" : ""}
-                              {snapshot.black.ratingDelta ?? 0})
-                            </span>
-                          </div>
-                        )}
-                        <div className="mt-4 flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => navigate(`/games/${snapshot.gameId}`)}
-                            className="px-4 py-2 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            <span>Review & Analyze</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => navigate("/pvp", { state: location.state })}
-                            className="px-4 py-2 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-xs font-bold cursor-pointer"
-                          >
-                            New Match
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="w-full">
-                    <PlayerCard
-                      side={bottomColor === "w" ? "White" : "Black"}
-                      playerName={bottomColor === "w" ? snapshot.white.name : snapshot.black.name}
-                      rating={bottomColor === "w" ? snapshot.white.rating : snapshot.black.rating}
-                      badgeLabel={playerSide === bottomColor ? "You" : undefined}
-                      connectionStatus={
-                        snapshot.status === "active" && activePresence
-                          ? (bottomColor === "w"
-                              ? activePresence.whiteOnline
-                              : activePresence.blackOnline)
-                            ? "online"
-                            : "offline"
-                          : undefined
-                      }
-                      capturedPieces={
-                        bottomColor === "w"
-                          ? reconstructed.capturedByWhite
-                          : reconstructed.capturedByBlack
-                      }
-                      isActiveTurn={
-                        snapshot.status === "active" && snapshot.turn === bottomColor
-                      }
-                      clockMs={bottomColor === "w" ? displayClocks.white : displayClocks.black}
-                    />
-                  </div>
-
-                  <div className="w-full">
-                    <BoardControls
-                      canGoBack={activePlyIndex > -1}
-                      canGoForward={activePlyIndex < reconstructed.moves.length - 1}
-                      isPlaying={isPlayingReplay}
-                      isGameOver={snapshot.status === "completed"}
-                      isFocusMode={isFocusMode}
-                      isAnalysisOn={false}
-                      onToggleAnalysis={() => navigate(`/games/${snapshot.gameId}`)}
-                      onToggleFocusMode={() => setIsFocusMode((p) => !p)}
-                      onFirstMove={() => setReviewMoveIdx(-1)}
-                      onPrevMove={() =>
-                        setReviewMoveIdx(Math.max(-1, activePlyIndex - 1))
-                      }
-                      onTogglePlay={() => setIsPlayingReplay((p) => !p)}
-                      onNextMove={() =>
-                        setReviewMoveIdx(
-                          Math.min(reconstructed.moves.length - 1, activePlyIndex + 1)
-                        )
-                      }
-                      onLastMove={() => setReviewMoveIdx(null)}
-                      onFlipBoard={() =>
-                        setBoardOrientation((p) => (p === "white" ? "black" : "white"))
-                      }
-                      onExportPgn={() => navigate(`/games/${snapshot.gameId}`)}
-                      onShare={() => void navigator.clipboard?.writeText(window.location.href)}
-                      onResign={() => resign(snapshot.gameId)}
-                    />
-                  </div>
-                </div>
-
-                {/* Right Ledger + Draw Offer */}
-                <div className="w-full lg:w-[300px] space-y-3">
-                  {matchError && (
-                    <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                      {matchError}
-                    </div>
-                  )}
-
                   <NotationLedger
+                    title="MOVES"
+                    showClassifications={false}
+                    showResultInHeader={snapshot.status === "completed"}
+                    emptyMessage="No moves yet"
+                    className="flex-1 min-h-0 max-h-[280px] lg:max-h-none"
                     moves={reconstructed.moves}
                     currentMoveIndex={activePlyIndex}
-                    onSelectMove={(idx) => setReviewMoveIdx(idx)}
+                    onSelectMove={(idx) =>
+                      setReviewMoveIdx(idx >= reconstructed.moves.length - 1 ? null : idx)
+                    }
                     result={snapshot.result}
                   />
 
-                  {snapshot.status === "active" && playerSide && (
+                  {!isViewingLatest && (
                     <button
                       type="button"
-                      disabled={snapshot.drawOfferBy === playerSide}
-                      onClick={() => offerDraw(snapshot.gameId)}
-                      className="w-full py-2 px-3 rounded-xl border border-zinc-800 bg-[#0c101a] hover:bg-zinc-900 text-xs font-semibold text-zinc-300 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      onClick={() => setReviewMoveIdx(null)}
+                      className="w-full py-2 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-xs font-bold text-cyan-200 cursor-pointer shrink-0 transition"
                     >
-                      <Handshake className="h-3.5 w-3.5 text-cyan-400" />
-                      <span>
-                        {snapshot.drawOfferBy === playerSide ? "Draw Offered" : "Offer Draw"}
-                      </span>
+                      Return to Live Position
                     </button>
+                  )}
+
+                  {snapshot.status === "active" && playerSide && (
+                    <div className="grid grid-cols-2 gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={snapshot.drawOfferBy === playerSide}
+                        onClick={() => offerDraw(snapshot.gameId)}
+                        className="py-2.5 px-3 rounded-xl border border-zinc-800 bg-[#0c101a] hover:bg-zinc-900 text-xs font-semibold text-zinc-300 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
+                      >
+                        <Handshake className="h-3.5 w-3.5 text-cyan-400" />
+                        <span>
+                          {snapshot.drawOfferBy === playerSide ? "Draw Offered" : "Offer Draw"}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (confirmResign) {
+                            resign(snapshot.gameId);
+                            setConfirmResign(false);
+                          } else {
+                            setConfirmResign(true);
+                          }
+                        }}
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                          confirmResign
+                            ? "bg-rose-500/20 border-rose-500/50 text-rose-300 animate-pulse"
+                            : "border-zinc-800 bg-[#0c101a] hover:bg-zinc-900 text-zinc-300 hover:text-rose-400 hover:border-rose-500/30"
+                        }`}
+                      >
+                        <Flag className="h-3.5 w-3.5" />
+                        <span>{confirmResign ? "Confirm?" : "Resign"}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {snapshot.status === "completed" && (
+                    <div className="grid grid-cols-2 gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/games/${snapshot.gameId}`)}
+                        className="py-2.5 px-3 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Analyze</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate("/play", { state: location.state })}
+                        className="py-2.5 px-3 rounded-xl border border-zinc-800 bg-[#0c101a] hover:bg-zinc-900 text-xs font-semibold text-zinc-200 cursor-pointer transition"
+                      >
+                        New Match
+                      </button>
+                    </div>
                   )}
                 </div>
               </>

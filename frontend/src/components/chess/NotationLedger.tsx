@@ -7,6 +7,11 @@ interface NotationLedgerProps {
   currentMoveIndex: number;
   onSelectMove: (index: number) => void;
   result?: string;
+  title?: string;
+  showClassifications?: boolean;
+  showResultInHeader?: boolean;
+  emptyMessage?: string;
+  className?: string;
 }
 
 // Render small badge icon for move classification
@@ -69,6 +74,11 @@ export const NotationLedger: React.FC<NotationLedgerProps> = ({
   currentMoveIndex,
   onSelectMove,
   result = "1-0",
+  title = "NOTATION LEDGER",
+  showClassifications = true,
+  showResultInHeader = true,
+  emptyMessage = "Make a move to start ledger",
+  className = "max-h-[220px]",
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -97,27 +107,29 @@ export const NotationLedger: React.FC<NotationLedgerProps> = ({
   }, [currentMoveIndex]);
 
   return (
-    <div className="rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-3 shadow-xl flex flex-col max-h-[220px] select-none">
+    <div
+      className={`rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-3.5 shadow-xl flex flex-col select-none ${className}`}
+    >
       {/* Top Header */}
-      <div className="flex items-center justify-between pb-2 border-b border-zinc-800/80 shrink-0">
-        <div className="flex items-center gap-1.5">
+      <div className="flex items-center justify-between pb-2.5 border-b border-zinc-800/80 shrink-0">
+        <div className="flex items-center gap-2">
           <div className="w-5 h-5 rounded-md bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400">
             <FileSpreadsheet className="h-3 w-3" />
           </div>
-          <h2 className="text-[11px] font-bold tracking-wider text-white uppercase">
-            NOTATION LEDGER
+          <h2 className="text-xs font-bold tracking-wider text-white uppercase">
+            {title}
           </h2>
         </div>
-        <span className="text-[10px] font-semibold text-zinc-400 font-mono">
-          {fullMoves.length} Moves {moves.length > 0 ? `(${result})` : ""}
+        <span className="text-[11px] font-semibold text-zinc-400 font-mono">
+          {fullMoves.length} Moves{showResultInHeader && moves.length > 0 && result ? ` (${result})` : ""}
         </span>
       </div>
 
       {/* Move History Table */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto mt-1.5 pr-1 space-y-0.5 text-xs">
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto mt-2 pr-1 space-y-0.5 text-xs">
         {fullMoves.length === 0 ? (
-          <div className="py-6 flex flex-col items-center justify-center text-zinc-500 text-[11px]">
-            <span>Make a move to start ledger</span>
+          <div className="h-full min-h-[100px] py-6 flex flex-col items-center justify-center text-zinc-500 text-xs">
+            <span>{emptyMessage}</span>
           </div>
         ) : (
           fullMoves.map((fm) => {
@@ -134,27 +146,29 @@ export const NotationLedger: React.FC<NotationLedgerProps> = ({
                 }`}
               >
                 {/* Move Number */}
-                <span className="w-6 text-[10px] font-mono text-zinc-500 font-semibold shrink-0">
+                <span className="w-7 text-[11px] font-mono text-zinc-500 font-semibold shrink-0">
                   {fm.moveNumber}.
                 </span>
 
                 {/* White Move */}
                 <div
                   onClick={() => fm.whiteIdx !== undefined && onSelectMove(fm.whiteIdx)}
-                  className={`flex-1 flex items-center cursor-pointer px-1.5 py-0.2 rounded transition ${
+                  className={`flex-1 flex items-center cursor-pointer px-1.5 py-0.5 rounded transition ${
                     isWhiteActive
                       ? "bg-cyan-500/20 text-cyan-300 font-bold"
                       : "text-zinc-200 hover:text-white"
                   }`}
                 >
-                  <span className="font-mono text-[11px] font-semibold">{fm.white?.san}</span>
-                  {fm.white && <RenderBadge classification={fm.white.classification} />}
+                  <span className="font-mono text-xs font-semibold">{fm.white?.san}</span>
+                  {showClassifications && fm.white && (
+                    <RenderBadge classification={fm.white.classification} />
+                  )}
                 </div>
 
                 {/* Black Move */}
                 <div
                   onClick={() => fm.blackIdx !== undefined && onSelectMove(fm.blackIdx)}
-                  className={`flex-1 flex items-center cursor-pointer px-1.5 py-0.2 rounded transition ${
+                  className={`flex-1 flex items-center cursor-pointer px-1.5 py-0.5 rounded transition ${
                     isBlackActive
                       ? "bg-cyan-500/20 text-cyan-300 font-bold"
                       : "text-zinc-300 hover:text-white"
@@ -162,8 +176,10 @@ export const NotationLedger: React.FC<NotationLedgerProps> = ({
                 >
                   {fm.black && (
                     <>
-                      <span className="font-mono text-[11px] font-semibold">{fm.black.san}</span>
-                      <RenderBadge classification={fm.black.classification} />
+                      <span className="font-mono text-xs font-semibold">{fm.black.san}</span>
+                      {showClassifications && (
+                        <RenderBadge classification={fm.black.classification} />
+                      )}
                     </>
                   )}
                 </div>
