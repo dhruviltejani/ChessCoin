@@ -6,7 +6,6 @@ export interface GameOverModalProps {
   resultScore: string;
   termination?: string | null;
   viewerColor?: "w" | "b" | null;
-  rated?: boolean;
   isReviewLoading?: boolean;
   reviewLabel?: string;
   newMatchLabel?: string;
@@ -14,8 +13,6 @@ export interface GameOverModalProps {
   onNewMatch: () => void;
   onClose: () => void;
 }
-
-type ModalOutcome = "win" | "loss" | "draw" | "decisive";
 
 const TERMINATION_LABELS: Record<string, string> = {
   checkmate: "Checkmate",
@@ -69,57 +66,24 @@ function resolveWinnerColor(score: string): "w" | "b" | null {
   return null;
 }
 
-interface OutcomeTheme {
-  topLineClass: string;
-  auraClass: string;
-  iconOuterClass: string;
-  iconInnerClass: string;
-  scoreBadgeClass: string;
-  Icon: React.ComponentType<{ className?: string }>;
-}
-
-function getOutcomeTheme(outcome: ModalOutcome): OutcomeTheme {
-  switch (outcome) {
-    case "win":
-      return {
-        topLineClass: "from-transparent via-emerald-400/80 to-transparent",
-        auraClass:
-          "bg-[radial-gradient(ellipse_80%_70%_at_50%_0%,rgba(16,185,129,0.22),transparent_75%)]",
-        iconOuterClass: "bg-emerald-500/10 border-emerald-400/30 shadow-[0_0_32px_rgba(16,185,129,0.22)]",
-        iconInnerClass: "bg-emerald-500/15 border-emerald-400/45 text-emerald-300",
-        scoreBadgeClass: "bg-emerald-500/12 border-emerald-500/35 text-emerald-300",
-        Icon: Trophy,
-      };
-    case "loss":
-      return {
-        topLineClass: "from-transparent via-cyan-400/50 to-transparent",
-        auraClass: "",
-        iconOuterClass: "bg-white/[0.04] border-white/[0.1]",
-        iconInnerClass: "bg-[#1a1f2b] border-white/[0.12] text-zinc-200",
-        scoreBadgeClass: "bg-[#161b24] border-white/[0.12] text-zinc-200",
-        Icon: Swords,
-      };
-    case "draw":
-      return {
-        topLineClass: "from-transparent via-amber-400/75 to-transparent",
-        auraClass:
-          "bg-[radial-gradient(ellipse_80%_70%_at_50%_0%,rgba(251,191,36,0.18),transparent_75%)]",
-        iconOuterClass: "bg-amber-500/10 border-amber-400/25 shadow-[0_0_32px_rgba(251,191,36,0.16)]",
-        iconInnerClass: "bg-amber-500/15 border-amber-400/40 text-amber-300",
-        scoreBadgeClass: "bg-amber-500/12 border-amber-500/35 text-amber-300",
-        Icon: Handshake,
-      };
-    default:
-      return {
-        topLineClass: "from-transparent via-cyan-400/80 to-transparent",
-        auraClass:
-          "bg-[radial-gradient(ellipse_80%_70%_at_50%_0%,rgba(0,188,212,0.22),transparent_75%)]",
-        iconOuterClass: "bg-cyan-500/10 border-cyan-400/30 shadow-[0_0_32px_rgba(0,188,212,0.22)]",
-        iconInnerClass: "bg-cyan-500/15 border-cyan-400/45 text-cyan-300",
-        scoreBadgeClass: "bg-cyan-500/12 border-cyan-500/35 text-cyan-300",
-        Icon: Crown,
-      };
+function OutcomeBadgeIcon({
+  winnerColor,
+  viewerColor,
+}: {
+  winnerColor: "w" | "b" | null;
+  viewerColor: "w" | "b" | null;
+}) {
+  if (winnerColor === null) {
+    return <Handshake className="w-7 h-7 stroke-[2.2]" />;
   }
+  if (!viewerColor) {
+    return <Crown className="w-7 h-7 stroke-[2.2]" />;
+  }
+  return winnerColor === viewerColor ? (
+    <Trophy className="w-7 h-7 stroke-[2.2]" />
+  ) : (
+    <Swords className="w-7 h-7 stroke-[2.2]" />
+  );
 }
 
 export const GameOverModal: React.FC<GameOverModalProps> = ({
@@ -127,7 +91,6 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   resultScore,
   termination,
   viewerColor = null,
-  rated,
   isReviewLoading = false,
   reviewLabel = "Review Match",
   newMatchLabel = "New Match",
@@ -149,17 +112,6 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   if (!isOpen) return null;
 
   const winnerColor = resolveWinnerColor(resultScore);
-  const outcome: ModalOutcome =
-    winnerColor === null
-      ? "draw"
-      : viewerColor
-      ? winnerColor === viewerColor
-        ? "win"
-        : "loss"
-      : "decisive";
-
-  const theme = getOutcomeTheme(outcome);
-  const OutcomeIcon = theme.Icon;
   const formattedScore = formatScoreDisplay(resultScore);
   const reason = formatTerminationReason(termination);
 
@@ -178,38 +130,8 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-[390px] rounded-2xl bg-gradient-to-b from-[#161a23] via-[#12141a] to-[#0e1015] border border-white/[0.09] shadow-[0_24px_64px_rgba(0,0,0,0.75)] overflow-hidden relative"
       >
-        {/* Top Accent Hairline */}
-        <div
-          aria-hidden="true"
-          className={`pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r ${theme.topLineClass}`}
-        />
-
-        {/* Atmospheric Outcome Aura */}
-        {theme.auraClass && (
-          <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-x-0 top-0 h-44 ${theme.auraClass}`}
-          />
-        )}
-
         {/* Top Bar */}
-        <div
-          className={`relative z-10 flex items-center px-4 pt-3.5 pb-1 ${
-            rated !== undefined ? "justify-between" : "justify-end"
-          }`}
-        >
-          {rated !== undefined && (
-            <span
-              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider border shrink-0 ${
-                rated
-                  ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-300"
-                  : "bg-zinc-800/80 border-white/[0.08] text-zinc-400"
-              }`}
-            >
-              {rated ? "Rated" : "Casual"}
-            </span>
-          )}
-
+        <div className="relative z-10 flex items-center justify-end px-4 pt-3.5 pb-1">
           <button
             type="button"
             onClick={onClose}
@@ -222,13 +144,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 
         {/* Center Result Showcase */}
         <div className="relative z-10 px-6 pt-3 pb-6 flex flex-col items-center text-center">
-          <div
-            className={`w-16 h-16 rounded-2xl border p-1.5 flex items-center justify-center mb-4 ${theme.iconOuterClass}`}
-          >
-            <div
-              className={`w-full h-full rounded-xl border flex items-center justify-center ${theme.iconInnerClass}`}
-            >
-              <OutcomeIcon className="w-7 h-7 stroke-[2.2]" />
+          <div className="w-16 h-16 rounded-2xl border p-1.5 flex items-center justify-center mb-4 bg-white/[0.04] border-white/[0.1]">
+            <div className="w-full h-full rounded-xl border flex items-center justify-center bg-[#1a1f2b] border-white/[0.12] text-zinc-200">
+              <OutcomeBadgeIcon winnerColor={winnerColor} viewerColor={viewerColor} />
             </div>
           </div>
 
@@ -252,9 +170,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           {/* Clean Score Divider */}
           <div className="mt-5 flex items-center gap-3 w-full">
             <div className="h-px flex-1 bg-white/[0.07]" />
-            <span
-              className={`px-3.5 py-1 rounded-full font-mono text-xs font-extrabold tracking-widest border ${theme.scoreBadgeClass}`}
-            >
+            <span className="px-3.5 py-1 rounded-full font-mono text-xs font-extrabold tracking-widest border bg-[#161b24] border-white/[0.12] text-zinc-200">
               {formattedScore}
             </span>
             <div className="h-px flex-1 bg-white/[0.07]" />

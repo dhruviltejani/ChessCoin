@@ -1191,7 +1191,6 @@ export const PvpPlayPage: React.FC = () => {
           resultScore={snapshot.result}
           termination={snapshot.termination}
           viewerColor={playerSide}
-          rated={snapshot.rated}
           reviewLabel="Review Match"
           newMatchLabel="New Match"
           onReview={() => navigate(`/games/${snapshot.gameId}`)}
