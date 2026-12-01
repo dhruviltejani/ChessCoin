@@ -26,11 +26,9 @@ const Signin = () => {
   const { loginWithSession } = useAuth();
   const locationState = location.state as {
     message?: string;
-    authNotice?: string;
     from?: unknown;
   } | null;
   const flashMessage = locationState?.message;
-  const authNotice = locationState?.authNotice;
   const redirectTarget = getRedirectPath(locationState?.from, "/dashboard");
 
   const [formData, setFormData] = useState<SigninFormData>({
@@ -232,13 +230,7 @@ const Signin = () => {
 
   return (
 
-    <main className="min-h-screen sm:h-screen w-full bg-[#080b11] text-white flex flex-col justify-between items-center relative overflow-x-hidden overflow-y-auto sm:overflow-hidden selection:bg-cyan-500/30 selection:text-cyan-200">
-      {/* Ambient Radial Background Glows */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden z-0">
-        <div className="absolute top-4 left-1/2 -translate-x-1/2 h-72 w-72 rounded-full bg-cyan-500/10 blur-[100px]" />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 h-[480px] w-[480px] rounded-full bg-cyan-600/[0.07] blur-[130px]" />
-      </div>
-
+    <main className="min-h-screen sm:h-screen w-full bg-zinc-950 text-white flex flex-col justify-between items-center relative overflow-x-hidden overflow-y-auto sm:overflow-hidden selection:bg-cyan-500/30 selection:text-cyan-200">
       {/* Top Header / Logo */}
       <header className="relative z-10 flex w-full items-center justify-center pt-2 sm:pt-3 pb-1 px-4 shrink-0">
         <div className="flex items-center gap-2.5 sm:gap-3 select-none">
@@ -280,14 +272,6 @@ const Signin = () => {
               Sign in to access your ratings, leagues, and live tournaments
             </p>
           </div>
-
-          {/* Auth Guard Notice (when redirected from a protected page) */}
-          {!flashMessage && !apiError && authNotice && (
-            <div className="mb-3 flex items-center gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/10 p-2.5 text-xs text-cyan-300 animate-in fade-in duration-200">
-              <Lock className="h-4 w-4 shrink-0 text-cyan-400" />
-              <span>{authNotice}</span>
-            </div>
-          )}
 
           {/* Flash / Navigation Message (e.g., from reset password or signup) */}
           {flashMessage && (
