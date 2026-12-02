@@ -106,7 +106,7 @@ export const GameReplayPage = () => {
         </div>
       </div>
 
-      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-y-auto lg:overflow-hidden">
         {/* Top Replay Header */}
         <header className="flex items-center justify-between px-4 py-2 border-b border-zinc-800/80 bg-[#080b11] shrink-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
@@ -150,7 +150,7 @@ export const GameReplayPage = () => {
           )}
         </header>
 
-        <div className="flex-1 flex items-center justify-center p-1 sm:p-2 overflow-hidden w-full h-full">
+        <div className="flex-1 min-h-0 flex items-start lg:items-center justify-center p-3 sm:p-4 lg:py-4 lg:px-6 w-full">
           {isLoading ? (
             <div className="flex flex-col items-center gap-3 text-zinc-400">
               <Loader2 className="h-7 w-7 animate-spin text-cyan-400" />

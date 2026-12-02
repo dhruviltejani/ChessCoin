@@ -11,6 +11,7 @@ export type MoveClassificationType =
   | "book"
   | "inaccuracy"
   | "mistake"
+  | "miss"
   | "blunder";
 
 export interface StockfishEvaluation {
@@ -635,8 +636,8 @@ export function classifyMove(
   const stillHasMateForPlayer =
     evalAfter.mate !== undefined && (color === "w" ? evalAfter.mate > 0 : evalAfter.mate < 0);
   if (hadMateForPlayer && !stillHasMateForPlayer && playerWcAfter < 85) {
-    if (playerWcAfter < 55) return { classification: "blunder", accuracy };
-    return { classification: "mistake", accuracy };
+    if (playerWcAfter < 45) return { classification: "blunder", accuracy };
+    return { classification: "miss", accuracy };
   }
 
   // 7. Chess.com Expected-Points style thresholds
@@ -648,6 +649,10 @@ export function classifyMove(
   }
   if (winLoss <= 13.0) {
     return { classification: "inaccuracy", accuracy };
+  }
+  // Missed winning chance: gave up significant win expectancy from a winning position without becoming worse
+  if (playerWcBefore >= 70 && winLoss >= 15.0 && playerWcAfter >= 45) {
+    return { classification: "miss", accuracy };
   }
   if (winLoss <= 25.0) {
     return { classification: "mistake", accuracy };

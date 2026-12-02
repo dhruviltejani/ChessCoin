@@ -2,14 +2,14 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from "react"
 import { useNavigate } from "react-router-dom";
 import { Chess, type Square } from "chess.js";
 import { Chessboard, defaultPieces } from "react-chessboard";
-import { Eye, Flag, RotateCcw, X } from "lucide-react";
+import { Eye, Flag, Minimize2, RotateCcw, X } from "lucide-react";
 import EvalBar from "./EvalBar";
 import PlayerCard from "./PlayerCard";
-import BoardControls from "./BoardControls";
-import PlayerAccuracyCard from "./PlayerAccuracyCard";
 import NotationLedger from "./NotationLedger";
-import MoveClassificationCard from "./MoveClassificationCard";
+import GameReviewPanel from "./GameReviewPanel";
+import MovePlaybackControls from "./MovePlaybackControls";
 import GameOverModal from "../../models/GameOverModal";
+import { MOVE_CLASSIFICATION_META } from "../../lib/moveClassification";
 import {
   stockfish,
   classifyMove,
@@ -135,8 +135,13 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     }
   }, [externalToggleFocusMode]);
 
-  // Analysis Toggle (Stockfish functions: EvalBar, Accuracy, Move Classification)
-  const [isAnalysisOn, setIsAnalysisOn] = useState<boolean>(() => Boolean(replayGame));
+  // Analysis Toggle & Game Review overview/active mode
+  const [isAnalysisOn] = useState<boolean>(() => Boolean(replayGame));
+  const [isReviewStarted, setIsReviewStarted] = useState<boolean>(false);
+  const [analysisProgress, setAnalysisProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
 
   // 2. Move history and review navigation state
   const [moveHistory, setMoveHistory] = useState<EvaluatedMove[]>(
@@ -204,15 +209,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     replayGame ? `${replayGame.result} (${replayGame.termination})` : "In Progress"
   );
 
-  // 6. Captured pieces
-  const [capturedByWhite, setCapturedByWhite] = useState<string[]>(
-    () => initialReplayState?.capturedByWhite ?? []
-  );
-  const [capturedByBlack, setCapturedByBlack] = useState<string[]>(
-    () => initialReplayState?.capturedByBlack ?? []
-  );
-
-  // 7. Auto replay stop ref (hook initialized once navigation helper is defined)
+  // 6. Auto replay stop ref (hook initialized once navigation helper is defined)
   const stopAutoPlayRef = useRef<() => void>(() => undefined);
 
   // Determine current active turn
@@ -391,8 +388,6 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       setCurrentEval({ cp: 0 });
       setWhiteAccuracy(100);
       setBlackAccuracy(100);
-      setCapturedByWhite([]);
-      setCapturedByBlack([]);
       setSelectedSquare(null);
       setLegalMoves([]);
       setLastMove(null);
@@ -492,21 +487,6 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     },
     [replayGame?.initialFen]
   );
-
-  // Count how many times the currently viewed board position has appeared (FIDE 4-field key)
-  const currentRepetitionCount = useMemo(() => {
-    const activeFenIndex = currentMoveIndex + 1;
-    const currentFen = historyFens[activeFenIndex];
-    if (!currentFen) return 1;
-    const targetKey = currentFen.split(" ").slice(0, 4).join(" ");
-    let count = 0;
-    for (let i = 0; i <= activeFenIndex && i < historyFens.length; i++) {
-      if (historyFens[i].split(" ").slice(0, 4).join(" ") === targetKey) {
-        count++;
-      }
-    }
-    return count;
-  }, [historyFens, currentMoveIndex]);
 
   const scheduleLiveMoveAnalysis = useCallback(
     (
@@ -641,17 +621,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
           chessSound.playMove();
         }
 
-        // 2. Track captured pieces
-        if (result.captured) {
-          const pieceSymbol = result.captured.toUpperCase();
-          if (color === "w") {
-            setCapturedByWhite((prev) => [...prev, pieceSymbol]);
-          } else {
-            setCapturedByBlack((prev) => [...prev, pieceSymbol]);
-          }
-        }
-
-        // 3. Update active board state SYNCHRONOUSLY (0ms latency!)
+        // 2. Update active board state SYNCHRONOUSLY (0ms latency!)
         setGame(newGame);
         setLastMove({ from: moveObj.from, to: moveObj.to });
         setSelectedSquare(null);
@@ -809,6 +779,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     const analyzeReplay = async () => {
       const updated = sourceMoves.map((m) => ({ ...m }));
       let fenBefore = replayGame.initialFen || new Chess().fen();
+      setAnalysisProgress({ completed: 0, total: updated.length });
 
       for (let i = 0; i < updated.length; i++) {
         if (cancelled) return;
@@ -851,6 +822,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
         setMoveHistory([...updated]);
         setWhiteAccuracy(calculateGameAccuracy(updated, "w"));
         setBlackAccuracy(calculateGameAccuracy(updated, "b"));
+        setAnalysisProgress({ completed: i + 1, total: updated.length });
         if (currentMoveIndexRef.current === i) {
           setCurrentEval(evalAfter);
         }
@@ -864,6 +836,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       setMoveHistory(updated);
       setWhiteAccuracy(nextWhiteAcc);
       setBlackAccuracy(nextBlackAcc);
+      setAnalysisProgress(null);
       if (updated[currentMoveIndexRef.current]) {
         setCurrentEval(updated[currentMoveIndexRef.current].evalAfter);
       } else if (updated.length > 0) {
@@ -1106,30 +1079,20 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
   });
 
   // Flip board orientation
-  const handleFlipBoard = () => {
+  const handleFlipBoard = useCallback(() => {
     setBoardOrientation((prev) => (prev === "white" ? "black" : "white"));
-  };
+  }, []);
 
-  // Export PGN
-  const handleExportPgn = () => {
-    const fullGame = rebuildGameFromHistory(moveHistory, moveHistory.length - 1);
-    const pgn = replayGame?.pgn?.trim() ? replayGame.pgn : fullGame.pgn();
-    const blob = new Blob([pgn || "*"], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = replayGame ? `chesscoin_${replayGame.id}.pgn` : `chess_game_${Date.now()}.pgn`;
-    link.click();
-    URL.revokeObjectURL(url);
-  };
+  const handleStartReview = useCallback(() => {
+    setIsReviewStarted(true);
+    stopAutoPlayRef.current();
+    navigateToMove(moveHistoryRef.current.length > 0 ? 0 : -1);
+  }, [navigateToMove]);
 
-  // Share Game link
-  const handleShare = () => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(window.location.href);
-      alert("Game link copied to clipboard!");
-    }
-  };
+  const handleShowOverview = useCallback(() => {
+    stopAutoPlayRef.current();
+    setIsReviewStarted(false);
+  }, []);
 
   // Custom square styles (highlights & legal move dots)
   const customSquareStyles = useMemo(() => {
@@ -1143,11 +1106,19 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     }
 
     if (lastMove) {
+      const reviewedMove =
+        isReplayMode && isReviewStarted && currentMoveIndex >= 0
+          ? moveHistory[currentMoveIndex]
+          : null;
+      const toHighlight =
+        (reviewedMove && MOVE_CLASSIFICATION_META[reviewedMove.classification]?.squareHighlight) ||
+        "rgba(6, 182, 212, 0.32)";
+
       styles[lastMove.from] = {
         backgroundColor: "rgba(6, 182, 212, 0.22)",
       };
       styles[lastMove.to] = {
-        backgroundColor: "rgba(6, 182, 212, 0.32)",
+        backgroundColor: toHighlight,
       };
     }
 
@@ -1162,75 +1133,23 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     });
 
     return styles;
-  }, [selectedSquare, lastMove, legalMoves, game]);
+  }, [selectedSquare, lastMove, legalMoves, game, isReplayMode, isReviewStarted, currentMoveIndex, moveHistory]);
 
-  // Dynamic Board Sizing
+  // Dynamic Board Sizing (identical to Play page; reserves space for EvalBar when Active Review starts)
+  const showEvalBar = isReplayMode && isReviewStarted && isAnalysisOn;
   const viewContainerRef = useRef<HTMLDivElement>(null);
-  const playLayout = usePlayBoardLayout(viewContainerRef, isReplayMode);
-  const [replayBoardSize, setReplayBoardSize] = useState<number>(() => {
-    if (typeof window !== "undefined") {
-      const h = window.innerHeight;
-      const w = window.innerWidth;
-      return Math.max(280, Math.min(h - 160, w - 300, 560));
+  const playLayout = usePlayBoardLayout(
+    viewContainerRef,
+    `${isReplayMode}-${isReviewStarted}-${isFocusMode}`,
+    {
+      extraHorizontalOverhead: showEvalBar ? 36 : 0,
+      hideRightPanel: isReplayMode && isFocusMode,
     }
-    return 480;
-  });
+  );
 
-  useEffect(() => {
-    if (!isReplayMode) return;
-    const calculateSize = () => {
-      if (!viewContainerRef.current) return;
-      const rect = viewContainerRef.current.getBoundingClientRect();
-      const availableHeight = rect.height || window.innerHeight;
-      const availableWidth = rect.width || window.innerWidth - 240;
-
-      const verticalOverhead = 148;
-      const maxH = Math.max(260, availableHeight - verticalOverhead);
-
-      let horizontalOverhead = 24;
-      if (isAnalysisOn && !isFocusMode) {
-        horizontalOverhead = 392;
-      } else if (isAnalysisOn && isFocusMode) {
-        horizontalOverhead = 66;
-      }
-
-      const maxW = Math.max(260, availableWidth - horizontalOverhead);
-      let size = Math.floor(Math.min(maxH, maxW));
-
-      const maxCap = isAnalysisOn
-        ? isFocusMode
-          ? 620
-          : 520
-        : isFocusMode
-        ? 740
-        : 640;
-
-      size = Math.min(size, maxCap);
-      setReplayBoardSize((prev) => (prev !== size ? size : prev));
-    };
-
-    calculateSize();
-
-    const observer = new ResizeObserver(() => {
-      calculateSize();
-    });
-
-    if (viewContainerRef.current) {
-      observer.observe(viewContainerRef.current);
-    }
-    window.addEventListener("resize", calculateSize);
-
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", calculateSize);
-    };
-  }, [isReplayMode, isAnalysisOn, isFocusMode]);
-
-  const effectiveBoardSize = isReplayMode ? replayBoardSize : playLayout.boardSize;
-  const totalBoardColumnWidth = isReplayMode
-    ? isAnalysisOn
-      ? effectiveBoardSize + 56
-      : effectiveBoardSize + 16
+  const effectiveBoardSize = playLayout.boardSize;
+  const totalBoardColumnWidth = showEvalBar
+    ? effectiveBoardSize + 54
     : effectiveBoardSize + 18;
 
   // Memoized options passed to react-chessboard
@@ -1297,7 +1216,6 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
 
   const renderPlayerCardProps = (color: "w" | "b") => {
     const side: "White" | "Black" = color === "w" ? "White" : "Black";
-    const capturedPieces = color === "w" ? capturedByWhite : capturedByBlack;
 
     if (isReplayMode && replayGame) {
       const sideMeta = color === "w" ? replayGame.white : replayGame.black;
@@ -1307,7 +1225,6 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
           side,
           bot: selectedBot,
           rating: sideMeta.rating ?? selectedBot.rating,
-          capturedPieces,
           isActiveTurn: false,
         };
       }
@@ -1315,7 +1232,6 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
         side,
         playerName: sideMeta.name,
         rating: sideMeta.rating ?? undefined,
-        capturedPieces,
         isActiveTurn: false,
       };
     }
@@ -1370,34 +1286,26 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
   return (
     <div
       ref={viewContainerRef}
-      className={
-        isReplayMode
-          ? `flex flex-col lg:flex-row items-center justify-center w-full h-full max-h-screen overflow-hidden select-none transition-all duration-300 ${
-              isAnalysisOn && !isFocusMode ? "gap-4 xl:gap-6" : "gap-0"
-            }`
-          : "flex flex-col lg:flex-row items-center justify-center w-full h-full gap-5 xl:gap-7 select-none"
-      }
+      className="flex flex-col lg:flex-row items-center justify-center w-full h-full gap-5 xl:gap-7 select-none"
     >
       {/* MAIN CHESSBOARD COLUMN */}
       <div
-        className={`flex flex-col justify-center items-center shrink-0 transition-all duration-200 ${
-          isReplayMode ? "space-y-1" : "space-y-2"
-        }`}
+        className="flex flex-col justify-center items-center shrink-0 transition-all duration-200 space-y-2"
         style={{ width: totalBoardColumnWidth }}
       >
         {/* 1. Top Player Card */}
         <div className="w-full">
-          <PlayerCard minimal={!isReplayMode} {...renderPlayerCardProps(topColor)} />
+          <PlayerCard minimal {...renderPlayerCardProps(topColor)} />
         </div>
 
-        {/* 2. Chessboard Container with optional Vertical Evaluation Bar */}
-        <div className="w-full rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-2 shadow-2xl flex items-center justify-center gap-2 sm:gap-2.5 relative">
+        {/* 2. Chessboard Container with optional Evaluation Bar during active review */}
+        <div className="w-full rounded-2xl bg-[#0c101a]/95 border border-zinc-800/80 p-2 shadow-2xl flex items-center justify-center gap-2 relative">
           <div className="pointer-events-none absolute -left-10 top-1/2 -translate-y-1/2 w-48 h-48 bg-cyan-500/10 blur-[80px]" />
 
-          {isReplayMode && isAnalysisOn && (
+          {showEvalBar && (
             <div
               style={{ height: effectiveBoardSize }}
-              className="shrink-0 flex items-stretch pl-1 sm:pl-1.5 animate-in fade-in duration-200"
+              className="shrink-0 flex items-stretch animate-in fade-in duration-200"
             >
               <EvalBar
                 scoreCp={currentEval.cp}
@@ -1522,34 +1430,33 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
 
         {/* 3. Bottom Player Card */}
         <div className="w-full">
-          <PlayerCard minimal={!isReplayMode} {...renderPlayerCardProps(bottomColor)} />
+          <PlayerCard minimal {...renderPlayerCardProps(bottomColor)} />
         </div>
 
-        {/* 4. Controls Toolbar (Replay / Analysis mode only) */}
-        {isReplayMode && (
-          <div className="w-full">
-            <BoardControls
+        {/* 4. Compact Playback Bar when Focus Mode hides the right panel */}
+        {isReplayMode && isFocusMode && (
+          <div className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[#0c101a]/95 border border-zinc-800/80 shadow-md">
+            <MovePlaybackControls
               canGoBack={canGoBack}
               canGoForward={canGoForward}
+              canPlay={canPlay}
               isPlaying={isPlayingReplay}
-              isGameOver={isGameOver}
-              isFocusMode={isFocusMode}
-              isAnalysisOn={isAnalysisOn}
-              repetitionCount={currentRepetitionCount}
-              activeBotName={selectedBot ? selectedBot.name : null}
-              onOpenBotSelector={undefined}
-              onToggleAnalysis={() => setIsAnalysisOn((prev) => !prev)}
-              onToggleFocusMode={toggleFocusMode}
               onFirstMove={handleFirstMove}
               onPrevMove={handlePrevMove}
               onTogglePlay={handleTogglePlay}
               onNextMove={handleNextMove}
               onLastMove={handleLastMove}
-              onFlipBoard={handleFlipBoard}
-              onExportPgn={handleExportPgn}
-              onShare={handleShare}
-              onResign={handleResign}
+              layout="compact"
             />
+            <button
+              type="button"
+              onClick={toggleFocusMode}
+              title="Exit Focus Mode (Esc)"
+              className="px-2.5 py-1 rounded-lg bg-cyan-500/20 border border-cyan-400 text-cyan-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+            >
+              <Minimize2 className="h-3 w-3" />
+              <span>Exit Focus</span>
+            </button>
           </div>
         )}
       </div>
@@ -1626,29 +1533,36 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
           )}
         </div>
       ) : (
-        isAnalysisOn &&
         !isFocusMode && (
-          <div className="flex flex-col space-y-2 w-full lg:w-[300px] xl:w-[330px] shrink-0 animate-in fade-in duration-200">
-            <PlayerAccuracyCard
-              whiteAccuracy={whiteAccuracy}
-              blackAccuracy={blackAccuracy}
-              whiteName={whiteDisplayName}
-              blackName={blackDisplayName}
-            />
-
-            <NotationLedger
-              moves={moveHistory}
-              currentMoveIndex={currentMoveIndex}
-              onSelectMove={handleSelectLedgerMove}
-              result={gameResult === "In Progress" ? "1-0" : gameResult}
-            />
-
-            <MoveClassificationCard
-              moves={moveHistory}
-              whiteName={whiteDisplayName}
-              blackName={blackDisplayName}
-            />
-          </div>
+          <GameReviewPanel
+            isReviewStarted={isReviewStarted}
+            moves={moveHistory}
+            historyFens={historyFens}
+            currentMoveIndex={currentMoveIndex}
+            whiteAccuracy={whiteAccuracy}
+            blackAccuracy={blackAccuracy}
+            whiteName={whiteDisplayName}
+            blackName={blackDisplayName}
+            gameResult={gameResult}
+            analysisProgress={analysisProgress}
+            rightColumnHeight={playLayout.rightColumnHeight}
+            playbackControls={{
+              canGoBack,
+              canGoForward,
+              canPlay,
+              isPlaying: isPlayingReplay,
+              onFirstMove: handleFirstMove,
+              onPrevMove: handlePrevMove,
+              onTogglePlay: handleTogglePlay,
+              onNextMove: handleNextMove,
+              onLastMove: handleLastMove,
+            }}
+            onStartReview={handleStartReview}
+            onShowOverview={handleShowOverview}
+            onSelectMove={handleSelectLedgerMove}
+            onFlipBoard={handleFlipBoard}
+            onToggleFocusMode={toggleFocusMode}
+          />
         )
       )}
     </div>

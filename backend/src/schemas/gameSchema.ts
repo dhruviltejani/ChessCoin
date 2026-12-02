@@ -32,6 +32,7 @@ export const evaluatedMoveSchema = z.object({
     "book",
     "inaccuracy",
     "mistake",
+    "miss",
     "blunder",
   ]),
   accuracy: z.number().min(0).max(100),
