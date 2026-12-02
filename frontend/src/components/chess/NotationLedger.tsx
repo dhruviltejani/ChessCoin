@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { Check, FileSpreadsheet } from "lucide-react";
+import MovePlaybackControls, { type MovePlaybackControlsProps } from "./MovePlaybackControls";
 import type { EvaluatedMove, MoveClassificationType } from "../../services/stockfishService";
 
 interface NotationLedgerProps {
@@ -12,6 +13,7 @@ interface NotationLedgerProps {
   showResultInHeader?: boolean;
   emptyMessage?: string;
   className?: string;
+  playbackControls?: Omit<MovePlaybackControlsProps, "layout">;
 }
 
 // Render small badge icon for move classification
@@ -79,6 +81,7 @@ export const NotationLedger: React.FC<NotationLedgerProps> = ({
   showResultInHeader = true,
   emptyMessage = "Make a move to start ledger",
   className = "max-h-[220px]",
+  playbackControls,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -96,13 +99,16 @@ export const NotationLedger: React.FC<NotationLedgerProps> = ({
     });
   }
 
-  // Auto-scroll to active move
+  // Auto-scroll to active move (or top when viewing the starting position)
   useEffect(() => {
-    if (scrollRef.current) {
-      const activeEl = scrollRef.current.querySelector('[data-active="true"]');
-      if (activeEl) {
-        activeEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
+    if (!scrollRef.current) return;
+    if (currentMoveIndex < 0) {
+      scrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    const activeEl = scrollRef.current.querySelector('[data-active="true"]');
+    if (activeEl) {
+      activeEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }, [currentMoveIndex]);
 
@@ -188,6 +194,13 @@ export const NotationLedger: React.FC<NotationLedgerProps> = ({
           })
         )}
       </div>
+
+      {/* Bottom Move Navigation & Auto-Play Controls */}
+      {playbackControls && (
+        <div className="pt-2.5 mt-2 border-t border-zinc-800/80 shrink-0">
+          <MovePlaybackControls {...playbackControls} layout="stretch" />
+        </div>
+      )}
     </div>
   );
 };
