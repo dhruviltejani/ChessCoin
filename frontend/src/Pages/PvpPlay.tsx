@@ -31,6 +31,7 @@ import type { EvaluatedMove } from "../services/stockfishService";
 import { useCurrentPlayer } from "../hooks/useAuth";
 import { usePlayBoardLayout } from "../hooks/usePlayBoardLayout";
 import { useMoveNavigationKeys } from "../hooks/useMoveNavigationKeys";
+import { useMovePlayback } from "../hooks/useMovePlayback";
 import { useOutsideClick } from "../hooks/useOutsideClick";
 import {
   createChallengeGame,
@@ -96,10 +97,7 @@ export const PvpPlayPage: React.FC = () => {
     color: "w" | "b";
   } | null>(null);
   const [reviewMoveIdx, setReviewMoveIdx] = useState<number | null>(null);
-  const reviewMoveIdxRef = useRef<number | null>(reviewMoveIdx);
-  useEffect(() => {
-    reviewMoveIdxRef.current = reviewMoveIdx;
-  }, [reviewMoveIdx]);
+  const stopAutoPlayRef = useRef<() => void>(() => undefined);
   const [showGameOverModal, setShowGameOverModal] = useState(false);
 
   const isLiveMatchView = Boolean(gameId && snapshot && snapshot.status !== "created");
@@ -177,7 +175,7 @@ export const PvpPlayPage: React.FC = () => {
       if (!isUnchangedState) {
         setSelectedSquare(null);
         setLegalMoves([]);
-        reviewMoveIdxRef.current = null;
+        stopAutoPlayRef.current();
         setReviewMoveIdx(null);
       }
 
@@ -390,7 +388,6 @@ export const PvpPlayPage: React.FC = () => {
       const totalMoves = reconstructed.moves.length;
       const clampedIdx = Math.max(-1, Math.min(totalMoves - 1, targetIdx));
       const nextReviewIdx = clampedIdx >= totalMoves - 1 ? null : clampedIdx;
-      reviewMoveIdxRef.current = nextReviewIdx;
       setReviewMoveIdx(nextReviewIdx);
       setPendingPromotion(null);
       clearSelection();
@@ -398,23 +395,27 @@ export const PvpPlayPage: React.FC = () => {
     [reconstructed.moves.length, clearSelection]
   );
 
-  const handlePrevMove = useCallback(() => {
-    const totalMoves = reconstructed.moves.length;
-    const currentIdx =
-      reviewMoveIdxRef.current !== null ? reviewMoveIdxRef.current : totalMoves - 1;
-    if (currentIdx > -1) {
-      navigateToPly(currentIdx - 1);
-    }
-  }, [reconstructed.moves.length, navigateToPly]);
+  const {
+    canGoBack,
+    canGoForward,
+    canPlay,
+    isPlaying: isAutoPlaying,
+    handleFirstMove,
+    handlePrevMove,
+    handleTogglePlay,
+    handleNextMove,
+    handleLastMove,
+    handleSelectMove,
+    stopAutoPlay,
+  } = useMovePlayback({
+    totalMoves: reconstructed.moves.length,
+    currentIndex: activePlyIndex,
+    onNavigate: navigateToPly,
+  });
 
-  const handleNextMove = useCallback(() => {
-    if (reviewMoveIdxRef.current === null) return;
-    const totalMoves = reconstructed.moves.length;
-    const currentIdx = reviewMoveIdxRef.current;
-    if (currentIdx < totalMoves - 1) {
-      navigateToPly(currentIdx + 1);
-    }
-  }, [reconstructed.moves.length, navigateToPly]);
+  useEffect(() => {
+    stopAutoPlayRef.current = stopAutoPlay;
+  }, [stopAutoPlay]);
 
   useMoveNavigationKeys({
     enabled:
@@ -1040,6 +1041,20 @@ export const PvpPlayPage: React.FC = () => {
                           })}
                         </div>
                       )}
+
+                      {snapshot.status === "completed" && (
+                        <GameOverModal
+                          isOpen={showGameOverModal}
+                          resultScore={snapshot.result}
+                          termination={snapshot.termination}
+                          viewerColor={playerSide}
+                          reviewLabel="Review Match"
+                          newMatchLabel="New Match"
+                          onReview={() => navigate(`/games/${snapshot.gameId}`)}
+                          onNewMatch={() => navigate("/pvp", { state: location.state })}
+                          onClose={() => setShowGameOverModal(false)}
+                        />
+                      )}
                     </div>
                   </div>
 
@@ -1109,19 +1124,20 @@ export const PvpPlayPage: React.FC = () => {
                     className="flex-1 min-h-0 max-h-[280px] lg:max-h-none"
                     moves={reconstructed.moves}
                     currentMoveIndex={activePlyIndex}
-                    onSelectMove={navigateToPly}
+                    onSelectMove={handleSelectMove}
                     result={snapshot.result}
+                    playbackControls={{
+                      canGoBack,
+                      canGoForward,
+                      canPlay,
+                      isPlaying: isAutoPlaying,
+                      onFirstMove: handleFirstMove,
+                      onPrevMove: handlePrevMove,
+                      onTogglePlay: handleTogglePlay,
+                      onNextMove: handleNextMove,
+                      onLastMove: handleLastMove,
+                    }}
                   />
-
-                  {!isViewingLatest && (
-                    <button
-                      type="button"
-                      onClick={() => navigateToPly(reconstructed.moves.length - 1)}
-                      className="w-full py-2 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-xs font-bold text-cyan-200 cursor-pointer shrink-0 transition"
-                    >
-                      Return to Live Position
-                    </button>
-                  )}
 
                   {snapshot.status === "active" && playerSide && (
                     <div className="grid grid-cols-2 gap-2.5 shrink-0">
@@ -1184,20 +1200,6 @@ export const PvpPlayPage: React.FC = () => {
           </div>
         )}
       </div>
-
-      {snapshot && snapshot.status === "completed" && (
-        <GameOverModal
-          isOpen={showGameOverModal}
-          resultScore={snapshot.result}
-          termination={snapshot.termination}
-          viewerColor={playerSide}
-          reviewLabel="Review Match"
-          newMatchLabel="New Match"
-          onReview={() => navigate(`/games/${snapshot.gameId}`)}
-          onNewMatch={() => navigate("/pvp", { state: location.state })}
-          onClose={() => setShowGameOverModal(false)}
-        />
-      )}
     </div>
   );
 };

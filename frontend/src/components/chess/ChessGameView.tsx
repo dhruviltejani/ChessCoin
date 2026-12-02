@@ -24,6 +24,7 @@ import { getAuthToken } from "../../lib/auth";
 import { fetchMyRatings } from "../../lib/pvpApi";
 import { usePlayBoardLayout } from "../../hooks/usePlayBoardLayout";
 import { useMoveNavigationKeys } from "../../hooks/useMoveNavigationKeys";
+import { useMovePlayback } from "../../hooks/useMovePlayback";
 import { useOutsideClick } from "../../hooks/useOutsideClick";
 import {
   saveCompletedGame,
@@ -211,9 +212,8 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     () => initialReplayState?.capturedByBlack ?? []
   );
 
-  // 7. Auto replay state
-  const [isPlayingReplay, setIsPlayingReplay] = useState<boolean>(false);
-  const replayTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // 7. Auto replay stop ref (hook initialized once navigation helper is defined)
+  const stopAutoPlayRef = useRef<() => void>(() => undefined);
 
   // Determine current active turn
   const isViewingCurrent = currentMoveIndex === moveHistory.length - 1;
@@ -340,6 +340,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       if (nextRemaining === 0) {
         clearInterval(interval);
         gameGenerationRef.current += 1;
+        stopAutoPlayRef.current();
         setPendingPromotion(null);
         setIsGameOver(true);
         setShowGameOverModal(true);
@@ -396,8 +397,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       setLegalMoves([]);
       setLastMove(null);
       setPendingPromotion(null);
-      setIsPlayingReplay(false);
-      if (replayTimerRef.current) clearInterval(replayTimerRef.current);
+      stopAutoPlayRef.current();
 
       setSelectedBot(nextBot);
       setPlayerColor(nextPlayerColor);
@@ -425,6 +425,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
   const handleResign = () => {
     if (isGameOver || isReplayMode) return;
     gameGenerationRef.current += 1;
+    stopAutoPlayRef.current();
     setPendingPromotion(null);
     setConfirmResign(false);
     setIsGameOver(true);
@@ -1049,14 +1050,6 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     return () => window.removeEventListener("keydown", handleKey);
   }, [pendingPromotion, handleSelectPromotion]);
 
-  const stopAutoReplay = useCallback(() => {
-    setIsPlayingReplay(false);
-    if (replayTimerRef.current) {
-      clearInterval(replayTimerRef.current);
-      replayTimerRef.current = null;
-    }
-  }, []);
-
   // History Navigation
   const navigateToMove = useCallback(
     (idx: number) => {
@@ -1084,84 +1077,33 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     [rebuildGameFromHistory]
   );
 
-  const handleFirstMove = useCallback(() => {
-    stopAutoReplay();
-    navigateToMove(-1);
-  }, [stopAutoReplay, navigateToMove]);
+  const {
+    canGoBack,
+    canGoForward,
+    canPlay,
+    isPlaying: isPlayingReplay,
+    handleFirstMove,
+    handlePrevMove,
+    handleTogglePlay,
+    handleNextMove,
+    handleLastMove,
+    handleSelectMove: handleSelectLedgerMove,
+    stopAutoPlay,
+  } = useMovePlayback({
+    totalMoves: moveHistory.length,
+    currentIndex: currentMoveIndex,
+    onNavigate: navigateToMove,
+  });
 
-  const handlePrevMove = useCallback(() => {
-    stopAutoReplay();
-    if (currentMoveIndexRef.current > -1) {
-      navigateToMove(currentMoveIndexRef.current - 1);
-    }
-  }, [stopAutoReplay, navigateToMove]);
-
-  const handleNextMove = useCallback(() => {
-    stopAutoReplay();
-    if (currentMoveIndexRef.current < moveHistoryRef.current.length - 1) {
-      navigateToMove(currentMoveIndexRef.current + 1);
-    }
-  }, [stopAutoReplay, navigateToMove]);
-
-  const handleLastMove = useCallback(() => {
-    stopAutoReplay();
-    navigateToMove(moveHistoryRef.current.length - 1);
-  }, [stopAutoReplay, navigateToMove]);
-
-  const handleSelectLedgerMove = useCallback(
-    (idx: number) => {
-      stopAutoReplay();
-      navigateToMove(idx);
-    },
-    [stopAutoReplay, navigateToMove]
-  );
+  useEffect(() => {
+    stopAutoPlayRef.current = stopAutoPlay;
+  }, [stopAutoPlay]);
 
   useMoveNavigationKeys({
     enabled: !pendingPromotion && !(isGameOver && !isReplayMode && showGameOverModal),
     onPrevMove: handlePrevMove,
     onNextMove: handleNextMove,
   });
-
-  // Auto Replay feature
-  const handleTogglePlay = () => {
-    if (isPlayingReplay) {
-      setIsPlayingReplay(false);
-      if (replayTimerRef.current) clearInterval(replayTimerRef.current);
-    } else {
-      setIsPlayingReplay(true);
-      if (currentMoveIndex >= moveHistory.length - 1) {
-        navigateToMove(-1);
-      }
-    }
-  };
-
-  useEffect(() => {
-    if (!isPlayingReplay) return;
-
-    replayTimerRef.current = setInterval(() => {
-      setCurrentMoveIndex((prev) => {
-        if (prev >= moveHistory.length - 1) {
-          setIsPlayingReplay(false);
-          if (replayTimerRef.current) clearInterval(replayTimerRef.current);
-          return prev;
-        }
-        const next = prev + 1;
-        if (moveHistory[next]) {
-          setGame(rebuildGameFromHistory(moveHistory, next));
-          setLastMove({
-            from: moveHistory[next].from as Square,
-            to: moveHistory[next].to as Square,
-          });
-          setCurrentEval(moveHistory[next].evalAfter);
-        }
-        return next;
-      });
-    }, 1000);
-
-    return () => {
-      if (replayTimerRef.current) clearInterval(replayTimerRef.current);
-    };
-  }, [isPlayingReplay, moveHistory, rebuildGameFromHistory]);
 
   // Flip board orientation
   const handleFlipBoard = () => {
@@ -1547,6 +1489,34 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
                 </div>
               );
             })()}
+
+            {!isReplayMode && (() => {
+              const resultMatch = gameResult.match(/^(1-0|0-1|1\/2-1\/2)\s*(?:\((.+)\))?$/);
+              const modalResultScore = resultMatch?.[1] ?? gameResult;
+              const modalTermination = resultMatch?.[2] ?? "";
+              const isBotMatch = Boolean(selectedBot);
+
+              return (
+                <GameOverModal
+                  isOpen={isGameOver && showGameOverModal}
+                  resultScore={modalResultScore}
+                  termination={modalTermination}
+                  viewerColor={isBotMatch ? playerColor : null}
+                  isReviewLoading={saveStatus === "saving"}
+                  reviewLabel="Review Match"
+                  newMatchLabel="New Match"
+                  onReview={() => {
+                    if (savedGameId) {
+                      navigate(`/games/${savedGameId}`);
+                    } else {
+                      setShowGameOverModal(false);
+                    }
+                  }}
+                  onNewMatch={handlePlayAgain}
+                  onClose={() => setShowGameOverModal(false)}
+                />
+              );
+            })()}
           </div>
         </div>
 
@@ -1559,8 +1529,8 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
         {isReplayMode && (
           <div className="w-full">
             <BoardControls
-              canGoBack={currentMoveIndex > -1}
-              canGoForward={currentMoveIndex < moveHistory.length - 1}
+              canGoBack={canGoBack}
+              canGoForward={canGoForward}
               isPlaying={isPlayingReplay}
               isGameOver={isGameOver}
               isFocusMode={isFocusMode}
@@ -1600,17 +1570,18 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
             currentMoveIndex={currentMoveIndex}
             onSelectMove={handleSelectLedgerMove}
             result={gameResult === "In Progress" ? "*" : gameResult}
+            playbackControls={{
+              canGoBack,
+              canGoForward,
+              canPlay,
+              isPlaying: isPlayingReplay,
+              onFirstMove: handleFirstMove,
+              onPrevMove: handlePrevMove,
+              onTogglePlay: handleTogglePlay,
+              onNextMove: handleNextMove,
+              onLastMove: handleLastMove,
+            }}
           />
-
-          {!isViewingCurrent && (
-            <button
-              type="button"
-              onClick={handleLastMove}
-              className="w-full py-2 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-xs font-bold text-cyan-200 cursor-pointer shrink-0 transition"
-            >
-              Return to Current Position
-            </button>
-          )}
 
           {!isGameOver ? (
             <button
@@ -1680,34 +1651,6 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
           </div>
         )
       )}
-
-      {!isReplayMode && (() => {
-        const resultMatch = gameResult.match(/^(1-0|0-1|1\/2-1\/2)\s*(?:\((.+)\))?$/);
-        const modalResultScore = resultMatch?.[1] ?? gameResult;
-        const modalTermination = resultMatch?.[2] ?? "";
-        const isBotMatch = Boolean(selectedBot);
-
-        return (
-          <GameOverModal
-            isOpen={isGameOver && showGameOverModal}
-            resultScore={modalResultScore}
-            termination={modalTermination}
-            viewerColor={isBotMatch ? playerColor : null}
-            isReviewLoading={saveStatus === "saving"}
-            reviewLabel="Review Match"
-            newMatchLabel="New Match"
-            onReview={() => {
-              if (savedGameId) {
-                navigate(`/games/${savedGameId}`);
-              } else {
-                setShowGameOverModal(false);
-              }
-            }}
-            onNewMatch={handlePlayAgain}
-            onClose={() => setShowGameOverModal(false)}
-          />
-        );
-      })()}
     </div>
   );
 };

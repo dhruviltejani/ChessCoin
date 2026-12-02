@@ -73,16 +73,17 @@ function OutcomeBadgeIcon({
   winnerColor: "w" | "b" | null;
   viewerColor: "w" | "b" | null;
 }) {
+  const iconClass = "w-5 h-5 @[420px]:w-7 @[420px]:h-7 stroke-[2.2]";
   if (winnerColor === null) {
-    return <Handshake className="w-7 h-7 stroke-[2.2]" />;
+    return <Handshake className={iconClass} />;
   }
   if (!viewerColor) {
-    return <Crown className="w-7 h-7 stroke-[2.2]" />;
+    return <Crown className={iconClass} />;
   }
   return winnerColor === viewerColor ? (
-    <Trophy className="w-7 h-7 stroke-[2.2]" />
+    <Trophy className={iconClass} />
   ) : (
-    <Swords className="w-7 h-7 stroke-[2.2]" />
+    <Swords className={iconClass} />
   );
 }
 
@@ -124,14 +125,14 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
       aria-modal="true"
       aria-labelledby="game-over-modal-title"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 animate-in fade-in duration-150"
+      className="@container absolute inset-0 z-30 flex items-center justify-center bg-black/70 p-2.5 @[420px]:p-4 animate-in fade-in duration-150"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[390px] rounded-2xl bg-gradient-to-b from-[#161a23] via-[#12141a] to-[#0e1015] border border-white/[0.09] shadow-[0_24px_64px_rgba(0,0,0,0.75)] overflow-hidden relative"
+        className="w-full max-w-[390px] max-h-full overflow-y-auto rounded-2xl bg-gradient-to-b from-[#161a23] via-[#12141a] to-[#0e1015] border border-white/[0.09] shadow-[0_24px_64px_rgba(0,0,0,0.75)] relative"
       >
         {/* Top Bar */}
-        <div className="relative z-10 flex items-center justify-end px-4 pt-3.5 pb-1">
+        <div className="relative z-10 flex items-center justify-end px-3 pt-2.5 pb-0 @[420px]:px-4 @[420px]:pt-3.5 @[420px]:pb-1">
           <button
             type="button"
             onClick={onClose}
@@ -143,21 +144,21 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         </div>
 
         {/* Center Result Showcase */}
-        <div className="relative z-10 px-6 pt-3 pb-6 flex flex-col items-center text-center">
-          <div className="w-16 h-16 rounded-2xl border p-1.5 flex items-center justify-center mb-4 bg-white/[0.04] border-white/[0.1]">
-            <div className="w-full h-full rounded-xl border flex items-center justify-center bg-[#1a1f2b] border-white/[0.12] text-zinc-200">
+        <div className="relative z-10 px-4 pt-1 pb-3.5 @[420px]:px-6 @[420px]:pt-3 @[420px]:pb-6 flex flex-col items-center text-center">
+          <div className="w-12 h-12 @[420px]:w-16 @[420px]:h-16 rounded-xl @[420px]:rounded-2xl border p-1 @[420px]:p-1.5 flex items-center justify-center mb-2.5 @[420px]:mb-4 bg-white/[0.04] border-white/[0.1]">
+            <div className="w-full h-full rounded-lg @[420px]:rounded-xl border flex items-center justify-center bg-[#1a1f2b] border-white/[0.12] text-zinc-200">
               <OutcomeBadgeIcon winnerColor={winnerColor} viewerColor={viewerColor} />
             </div>
           </div>
 
           <h2
             id="game-over-modal-title"
-            className="text-2xl sm:text-[28px] font-black tracking-tight text-white leading-none"
+            className="text-xl @[420px]:text-[28px] font-black tracking-tight text-white leading-none"
           >
             {resultHeadline}
           </h2>
 
-          <p className="mt-2 text-sm text-zinc-400 font-medium">
+          <p className="mt-1.5 @[420px]:mt-2 text-xs @[420px]:text-sm text-zinc-400 font-medium">
             {reason ? (
               <>
                 by <span className="text-zinc-100 font-semibold">{reason}</span>
@@ -168,9 +169,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </p>
 
           {/* Clean Score Divider */}
-          <div className="mt-5 flex items-center gap-3 w-full">
+          <div className="mt-3 @[420px]:mt-5 flex items-center gap-3 w-full">
             <div className="h-px flex-1 bg-white/[0.07]" />
-            <span className="px-3.5 py-1 rounded-full font-mono text-xs font-extrabold tracking-widest border bg-[#161b24] border-white/[0.12] text-zinc-200">
+            <span className="px-3 @[420px]:px-3.5 py-0.5 @[420px]:py-1 rounded-full font-mono text-[11px] @[420px]:text-xs font-extrabold tracking-widest border bg-[#161b24] border-white/[0.12] text-zinc-200">
               {formattedScore}
             </span>
             <div className="h-px flex-1 bg-white/[0.07]" />
@@ -178,29 +179,29 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         </div>
 
         {/* Footer Actions: Review & New Match */}
-        <div className="relative z-10 px-6 pb-6 pt-1">
-          <div className="grid grid-cols-2 gap-3">
+        <div className="relative z-10 px-4 pb-3.5 pt-0 @[420px]:px-6 @[420px]:pb-6 @[420px]:pt-1">
+          <div className="grid grid-cols-2 gap-2 @[420px]:gap-3">
             <button
               type="button"
               disabled={isReviewLoading}
               onClick={onReview}
-              className="py-3 px-4 rounded-xl border border-cyan-500/35 bg-[#151c28] hover:bg-cyan-500/15 hover:border-cyan-400/60 text-cyan-200 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer disabled:opacity-60"
+              className="py-2 px-2 @[340px]:px-3 @[420px]:py-3 @[420px]:px-4 rounded-xl border border-cyan-500/35 bg-[#151c28] hover:bg-cyan-500/15 hover:border-cyan-400/60 text-cyan-200 text-[11px] @[340px]:text-xs @[420px]:text-sm font-bold flex items-center justify-center gap-1.5 @[420px]:gap-2 active:scale-[0.98] transition cursor-pointer disabled:opacity-60 min-w-0"
             >
               {isReviewLoading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 @[420px]:w-4 @[420px]:h-4 animate-spin shrink-0" />
               ) : (
-                <Eye className="w-4 h-4" />
+                <Eye className="w-3.5 h-3.5 @[420px]:w-4 @[420px]:h-4 shrink-0" />
               )}
-              <span>{isReviewLoading ? "Saving..." : reviewLabel}</span>
+              <span className="truncate">{isReviewLoading ? "Saving..." : reviewLabel}</span>
             </button>
 
             <button
               type="button"
               onClick={onNewMatch}
-              className="py-3 px-4 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-[0_4px_22px_rgba(0,188,212,0.3)] active:scale-[0.98] transition cursor-pointer"
+              className="py-2 px-2 @[340px]:px-3 @[420px]:py-3 @[420px]:px-4 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-[11px] @[340px]:text-xs @[420px]:text-sm font-extrabold flex items-center justify-center gap-1.5 @[420px]:gap-2 shadow-[0_4px_22px_rgba(0,188,212,0.3)] active:scale-[0.98] transition cursor-pointer min-w-0"
             >
-              <RotateCcw className="w-4 h-4 stroke-[2.3]" />
-              <span>{newMatchLabel}</span>
+              <RotateCcw className="w-3.5 h-3.5 @[420px]:w-4 @[420px]:h-4 stroke-[2.3] shrink-0" />
+              <span className="truncate">{newMatchLabel}</span>
             </button>
           </div>
         </div>

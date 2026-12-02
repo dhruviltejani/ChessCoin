@@ -2,19 +2,14 @@ import React, { useState } from "react";
 import {
   ArrowUpDown,
   Bot,
-  ChevronFirst,
-  ChevronLast,
-  ChevronLeft,
-  ChevronRight,
   Cpu,
   Download,
   Flag,
   Maximize2,
   Minimize2,
-  Pause,
-  Play,
   Share2,
 } from "lucide-react";
+import MovePlaybackControls from "./MovePlaybackControls";
 
 interface BoardControlsProps {
   canGoBack: boolean;
@@ -76,67 +71,17 @@ export const BoardControls: React.FC<BoardControlsProps> = ({
   return (
     <div className="flex items-center justify-between px-2 py-1 rounded-xl bg-[#0c101a]/95 border border-zinc-800/80 shadow-md select-none w-full">
       {/* Left: Move Navigation Controls */}
-      <div className="flex items-center gap-0.5 sm:gap-1">
-        {/* First Move */}
-        <button
-          type="button"
-          onClick={onFirstMove}
-          disabled={!canGoBack}
-          aria-label="First Move"
-          className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800/60 disabled:opacity-30 disabled:hover:bg-transparent transition cursor-pointer"
-        >
-          <ChevronFirst className="h-3.5 w-3.5" />
-        </button>
-
-        {/* Previous Move */}
-        <button
-          type="button"
-          onClick={onPrevMove}
-          disabled={!canGoBack}
-          title="Previous Move (Left Arrow)"
-          aria-label="Previous Move"
-          className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800/60 disabled:opacity-30 disabled:hover:bg-transparent transition cursor-pointer"
-        >
-          <ChevronLeft className="h-3.5 w-3.5" />
-        </button>
-
-        {/* Play / Pause Replay Button (Cyan button from image) */}
-        <button
-          type="button"
-          onClick={onTogglePlay}
-          aria-label={isPlaying ? "Pause" : "Play"}
-          className="p-1.5 sm:p-2 rounded-lg bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 font-bold shadow-md shadow-cyan-500/25 active:scale-95 transition cursor-pointer flex items-center justify-center"
-        >
-          {isPlaying ? (
-            <Pause className="h-3.5 w-3.5 stroke-[2.5]" />
-          ) : (
-            <Play className="h-3.5 w-3.5 stroke-[2.5] fill-zinc-950" />
-          )}
-        </button>
-
-        {/* Next Move */}
-        <button
-          type="button"
-          onClick={onNextMove}
-          disabled={!canGoForward}
-          title="Next Move (Right Arrow)"
-          aria-label="Next Move"
-          className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800/60 disabled:opacity-30 disabled:hover:bg-transparent transition cursor-pointer"
-        >
-          <ChevronRight className="h-3.5 w-3.5" />
-        </button>
-
-        {/* Last Move */}
-        <button
-          type="button"
-          onClick={onLastMove}
-          disabled={!canGoForward}
-          aria-label="Last Move"
-          className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800/60 disabled:opacity-30 disabled:hover:bg-transparent transition cursor-pointer"
-        >
-          <ChevronLast className="h-3.5 w-3.5" />
-        </button>
-      </div>
+      <MovePlaybackControls
+        canGoBack={canGoBack}
+        canGoForward={canGoForward}
+        isPlaying={isPlaying}
+        onFirstMove={onFirstMove}
+        onPrevMove={onPrevMove}
+        onTogglePlay={onTogglePlay}
+        onNextMove={onNextMove}
+        onLastMove={onLastMove}
+        layout="compact"
+      />
 
       {/* Right: Utilities (Repetition Alert, Bots, Analysis Toggle, Focus Mode, Resign, Flip, Export PGN, Share) */}
       <div className="flex items-center gap-1 sm:gap-1.5">
