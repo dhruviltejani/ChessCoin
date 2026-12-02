@@ -48,9 +48,9 @@ export const MOVE_CLASSIFICATION_META: Record<MoveClassificationType, Classifica
     label: "Best",
     symbol: "★",
     description: "The top engine move in this position.",
-    badgeClass: "bg-emerald-500/20 text-emerald-300 border-emerald-500/50",
-    pillClass: "bg-emerald-500/15 text-emerald-200 border-emerald-500/45",
-    squareHighlight: "rgba(16, 185, 129, 0.36)",
+    badgeClass: "bg-[#81b64c] text-white border-[#96c95f]/60",
+    pillClass: "bg-[#81b64c]/20 text-[#a8dc71] border-[#81b64c]/55",
+    squareHighlight: "rgba(129, 182, 76, 0.36)",
   },
   excellent: {
     type: "excellent",

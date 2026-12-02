@@ -1028,6 +1028,9 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     (idx: number) => {
       const history = moveHistoryRef.current;
       const clampedIdx = Math.max(-1, Math.min(history.length - 1, idx));
+      if (isReplayMode) {
+        setIsReviewStarted(true);
+      }
       setPendingPromotion(null);
       currentMoveIndexRef.current = clampedIdx;
       setCurrentMoveIndex(clampedIdx);
@@ -1047,7 +1050,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       setSelectedSquare(null);
       setLegalMoves([]);
     },
-    [rebuildGameFromHistory]
+    [rebuildGameFromHistory, isReplayMode]
   );
 
   const {
