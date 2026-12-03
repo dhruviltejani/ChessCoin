@@ -9,6 +9,7 @@ import {
   GameServiceError,
   getGameDetail,
   getGamePgn,
+  getUserDashboardStats,
   getUserGameHistory,
   saveCompletedGame,
   saveGameAnalysis,
@@ -163,6 +164,42 @@ describe("gameService persistence and history integration", () => {
 
     const fetched = await getGameDetail(saved.id, testUserId);
     assert.equal(fetched.tcn, saved.tcn);
+
+    await flushInProcessJobs();
+
+    // Seed rated PvP rating & rating_history rows and verify aggregated dashboard stats
+    await pool.query(
+      `INSERT INTO player_ratings (user_id, time_class, rating, games_count, wins_count, losses_count, draws_count, provisional)
+       VALUES ($1, 'blitz', 1236, 2, 2, 0, 0, true),
+              ($1, 'rapid', 1184, 1, 0, 1, 0, true)`,
+      [testUserId]
+    );
+    await pool.query(
+      `INSERT INTO rating_history (game_id, user_id, time_class, old_rating, new_rating, delta, created_at)
+       VALUES ($1, $2, 'blitz', 1200, 1220, 20, NOW() - INTERVAL '2 minutes'),
+              ($3, $2, 'blitz', 1220, 1236, 16, NOW() - INTERVAL '1 minute')`,
+      [saved.id, testUserId, resigned.id]
+    );
+
+    const stats = await getUserDashboardStats(testUserId);
+    assert.equal(stats.ratings.blitz.rating, 1236);
+    assert.equal(stats.ratings.blitz.latestDelta, 16);
+    assert.equal(stats.ratings.rapid.rating, 1184);
+    assert.equal(stats.ratings.rapid.latestDelta, null);
+    assert.equal(stats.ratings.bullet.rating, 1200);
+    assert.equal(stats.ratings.bullet.latestDelta, null);
+    assert.equal(stats.summary.totalGames, 2);
+    assert.equal(stats.summary.wins, 1);
+    assert.equal(stats.summary.losses, 1);
+    assert.equal(stats.summary.draws, 0);
+    assert.equal(stats.summary.winRate, 50);
+    assert.equal(stats.summary.nonLossRate, 50);
+    assert.equal(stats.summary.analyzedGames, 2);
+    assert.ok(stats.summary.avgAccuracy !== null && stats.summary.avgAccuracy > 0);
+    assert.equal(stats.summary.peakRating, 1236);
+    assert.equal(stats.ratingMomentum.length, 2);
+    assert.equal(stats.ratingMomentum[0].newRating, 1220);
+    assert.equal(stats.ratingMomentum[1].newRating, 1236);
   });
 
   it("rejects illegal move sequences", async () => {

@@ -10,6 +10,7 @@ import {
   GameServiceError,
   getGameDetail,
   getGamePgn,
+  getUserDashboardStats,
   getUserGameHistory,
   saveCompletedGame,
   saveGameAnalysis,
@@ -89,6 +90,27 @@ export const listUserGameHistory = async (
     });
   } catch (error) {
     handleControllerError(res, error, "Failed to load game history");
+  }
+};
+
+export const fetchUserGameStats = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const userId = req.auth?.userId;
+    if (!userId) {
+      res.status(401).json({ success: false, message: "Authentication required" });
+      return;
+    }
+
+    const stats = await getUserDashboardStats(userId);
+    res.status(200).json({
+      success: true,
+      stats,
+    });
+  } catch (error) {
+    handleControllerError(res, error, "Failed to load player stats");
   }
 };
 

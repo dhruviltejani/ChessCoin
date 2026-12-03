@@ -57,6 +57,49 @@ export interface GameHistoryResponse {
   availableMonths: string[];
 }
 
+export interface DashboardTimeClassRating {
+  rating: number;
+  gamesCount: number;
+  winsCount: number;
+  lossesCount: number;
+  drawsCount: number;
+  provisional: boolean;
+  latestDelta: number | null;
+}
+
+export interface DashboardStatsResponse {
+  ratings: Record<TimeClass, DashboardTimeClassRating>;
+  summary: {
+    totalGames: number;
+    wins: number;
+    losses: number;
+    draws: number;
+    winRate: number;
+    nonLossRate: number;
+    pvpGames: number;
+    pvpWins: number;
+    pvpLosses: number;
+    pvpDraws: number;
+    pvpWinRate: number;
+    botGames: number;
+    botWins: number;
+    ratedGames: number;
+    ratedWins: number;
+    ratedWinRate: number;
+    analyzedGames: number;
+    avgAccuracy: number | null;
+    peakRating: number;
+  };
+  ratingMomentum: Array<{
+    gameId: string;
+    timeClass: TimeClass;
+    oldRating: number;
+    newRating: number;
+    delta: number;
+    createdAt: string;
+  }>;
+}
+
 export interface GameAnalysisData {
   engineDepth: number;
   whiteAccuracy: number | null;
@@ -137,6 +180,15 @@ export async function fetchGameHistory(params?: {
     nextCursor: data.nextCursor ?? null,
     availableMonths: data.availableMonths || [],
   };
+}
+
+export async function fetchDashboardStats(): Promise<DashboardStatsResponse> {
+  const res = await apiFetch("/api/v1/games/stats");
+  const data = await res.json();
+  if (!res.ok || !data?.success || !data.stats) {
+    throw new Error(data?.message || "Failed to load dashboard stats");
+  }
+  return data.stats as DashboardStatsResponse;
 }
 
 export async function fetchGameDetail(gameId: string): Promise<GameDetailResponse> {
