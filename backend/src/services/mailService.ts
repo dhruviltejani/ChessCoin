@@ -1,33 +1,345 @@
+import crypto from "node:crypto";
 import nodemailer from "nodemailer";
-import type { Transporter, TestAccount } from "nodemailer";
+import type { Transporter } from "nodemailer";
+import {
+  Resend,
+  type CreateEmailOptions,
+  type CreateEmailRequestOptions,
+  type ErrorResponse,
+  type Tag,
+} from "resend";
 
-interface SendMailResult {
+export interface SendMailResult {
   success: boolean;
   messageId?: string;
   previewUrl?: string | false;
+  provider?: "resend" | "nodemailer";
   error?: string;
 }
 
+export interface SendEmailOptions {
+  to: string | string[];
+  subject: string;
+  html: string;
+  text: string;
+  from?: string;
+  replyTo?: string | string[];
+  tags?: Tag[];
+  headers?: Record<string, string>;
+  idempotencyKey?: string;
+}
+
+export interface ResendEmailClient {
+  emails: Pick<Resend["emails"], "send">;
+}
+
+const DEFAULT_RESEND_FROM = "ChessCoin Security <onboarding@resend.dev>";
+const DEFAULT_NODEMAILER_FROM = '"ChessCoin Security" <no-reply@chesscoin.org>';
+const RESEND_REQUEST_TIMEOUT_MS = 15_000;
+const MAX_RESEND_ATTEMPTS = 2;
+const RESEND_RETRY_DELAY_MS = 400;
+
 let cachedTransporter: Transporter | null = null;
+let cachedResendEntry: {
+  apiKey: string;
+  baseUrl: string | undefined;
+  client: Resend;
+} | null = null;
+
+function normalizeEnvValue(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  let trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  return trimmed || undefined;
+}
+
+function normalizeEmailList(value: string | string[] | undefined): string[] {
+  if (!value) return [];
+  const items = Array.isArray(value) ? value : [value];
+  return items.map((item) => item.trim()).filter(Boolean);
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export const getResendApiKey = (): string | undefined =>
+  normalizeEnvValue(process.env.RESEND_API_KEY);
+
+export const isResendConfigured = (): boolean => Boolean(getResendApiKey());
+
+/**
+ * Lazily creates and caches a Resend SDK client keyed by API key and base URL.
+ * Lazy construction avoids throwing during ESM module evaluation before dotenv.config() runs.
+ */
+export const getResendClient = (apiKeyOverride?: string): Resend => {
+  const apiKey = normalizeEnvValue(apiKeyOverride) ?? getResendApiKey();
+  if (!apiKey) {
+    throw new Error("RESEND_API_KEY is not configured.");
+  }
+
+  const baseUrl = normalizeEnvValue(process.env.RESEND_BASE_URL);
+  if (
+    cachedResendEntry &&
+    cachedResendEntry.apiKey === apiKey &&
+    cachedResendEntry.baseUrl === baseUrl
+  ) {
+    return cachedResendEntry.client;
+  }
+
+  const client = new Resend(apiKey, baseUrl ? { baseUrl } : undefined);
+  cachedResendEntry = { apiKey, baseUrl, client };
+  return client;
+};
+
+const resolveResendFromAddress = (overrideFrom?: string): string =>
+  normalizeEnvValue(overrideFrom) ??
+  normalizeEnvValue(process.env.RESEND_FROM) ??
+  normalizeEnvValue(process.env.EMAIL_FROM) ??
+  DEFAULT_RESEND_FROM;
+
+function isTransientResendError(error: ErrorResponse): boolean {
+  if (error.name === "rate_limit_exceeded" || error.statusCode === 429) {
+    return true;
+  }
+  if (error.statusCode !== null && error.statusCode >= 500) {
+    return true;
+  }
+  if (error.statusCode === null && error.name === "application_error") {
+    return true;
+  }
+  return false;
+}
+
+function isTransientThrownError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "TimeoutError" || error.name === "AbortError") {
+    return true;
+  }
+  return /fetch failed|network|econnreset|etimedout|eai_again/i.test(error.message);
+}
+
+function formatResendError(error: ErrorResponse): string {
+  const statusLabel = error.statusCode !== null ? ` (${error.statusCode})` : "";
+  if (error.name === "invalid_api_key" || error.name === "missing_api_key") {
+    return `Resend authentication failed${statusLabel}: ${error.message}`;
+  }
+  if (error.name === "rate_limit_exceeded") {
+    return "Email service rate limit exceeded. Please wait a moment and try again.";
+  }
+  if (error.name === "daily_quota_exceeded" || error.name === "monthly_quota_exceeded") {
+    return `Resend email quota exceeded${statusLabel}: ${error.message}`;
+  }
+  return error.message || `Resend API error${statusLabel}`;
+}
+
+export const sendEmailViaResend = async (
+  options: SendEmailOptions,
+  overrides?: {
+    apiKey?: string;
+    client?: ResendEmailClient;
+    retryDelayMs?: number;
+    timeoutMs?: number;
+  }
+): Promise<SendMailResult> => {
+  const recipients = normalizeEmailList(options.to);
+  if (recipients.length === 0) {
+    return {
+      success: false,
+      provider: "resend",
+      error: "Recipient email address is required.",
+    };
+  }
+
+  if (!options.subject.trim()) {
+    return {
+      success: false,
+      provider: "resend",
+      error: "Email subject is required.",
+    };
+  }
+
+  if (!options.html?.trim() && !options.text?.trim()) {
+    return {
+      success: false,
+      provider: "resend",
+      error: "Email body (html or text) is required.",
+    };
+  }
+
+  let client: ResendEmailClient;
+  try {
+    client = overrides?.client ?? getResendClient(overrides?.apiKey);
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Failed to initialize Resend client.";
+    console.error("[Resend] Configuration error:", message);
+    return {
+      success: false,
+      provider: "resend",
+      error: message,
+    };
+  }
+
+  const from = resolveResendFromAddress(options.from);
+  const replyTo = normalizeEmailList(
+    options.replyTo ?? normalizeEnvValue(process.env.EMAIL_REPLY_TO)
+  );
+
+  const payload: CreateEmailOptions = {
+    from,
+    to: recipients,
+    subject: options.subject,
+    html: options.html,
+    text: options.text,
+    ...(replyTo.length > 0 ? { replyTo } : {}),
+    ...(options.tags && options.tags.length > 0 ? { tags: options.tags } : {}),
+    ...(options.headers ? { headers: options.headers } : {}),
+  };
+
+  const idempotencyKey = options.idempotencyKey?.trim() || crypto.randomUUID();
+  const timeoutMs = overrides?.timeoutMs ?? RESEND_REQUEST_TIMEOUT_MS;
+  const retryDelayMs = overrides?.retryDelayMs ?? RESEND_RETRY_DELAY_MS;
+
+  for (let attempt = 1; attempt <= MAX_RESEND_ATTEMPTS; attempt++) {
+    const requestOptions: CreateEmailRequestOptions = {
+      idempotencyKey,
+      signal: AbortSignal.timeout(timeoutMs),
+    };
+
+    try {
+      const { data, error } = await client.emails.send(payload, requestOptions);
+
+      if (!error) {
+        if (!data?.id) {
+          console.error("[Resend] Email send returned neither error nor message ID.");
+          return {
+            success: false,
+            provider: "resend",
+            error: "Resend did not return a message ID.",
+          };
+        }
+
+        console.log("================================================================");
+        console.log(`[Resend] Email sent to: ${recipients.join(", ")}`);
+        console.log(`[Resend] Message ID: ${data.id}`);
+        console.log("================================================================");
+
+        return {
+          success: true,
+          messageId: data.id,
+          previewUrl: false,
+          provider: "resend",
+        };
+      }
+
+      if (requestOptions.signal?.aborted) {
+        const timeoutMessage = `Resend request timed out after ${timeoutMs}ms.`;
+        console.error("[Resend] Request timed out:", {
+          attempt,
+          from,
+          timeoutMs,
+        });
+        if (attempt < MAX_RESEND_ATTEMPTS) {
+          if (retryDelayMs > 0) {
+            await sleep(retryDelayMs * attempt);
+          }
+          continue;
+        }
+        return {
+          success: false,
+          provider: "resend",
+          error: timeoutMessage,
+        };
+      }
+
+      console.error("[Resend] Failed to send email:", {
+        attempt,
+        from,
+        name: error.name,
+        statusCode: error.statusCode,
+        message: error.message,
+      });
+
+      if (attempt < MAX_RESEND_ATTEMPTS && isTransientResendError(error)) {
+        if (retryDelayMs > 0) {
+          await sleep(retryDelayMs * attempt);
+        }
+        continue;
+      }
+
+      return {
+        success: false,
+        provider: "resend",
+        error: formatResendError(error),
+      };
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Failed to send email via Resend.";
+      console.error("[Resend] Exception while sending email:", {
+        attempt,
+        error: message,
+      });
+
+      if (attempt < MAX_RESEND_ATTEMPTS && isTransientThrownError(error)) {
+        if (retryDelayMs > 0) {
+          await sleep(retryDelayMs * attempt);
+        }
+        continue;
+      }
+
+      return {
+        success: false,
+        provider: "resend",
+        error: message,
+      };
+    }
+  }
+
+  return {
+    success: false,
+    provider: "resend",
+    error: "Failed to send email via Resend.",
+  };
+};
 
 const getTransporter = async (): Promise<Transporter> => {
   if (cachedTransporter) {
     return cachedTransporter;
   }
 
+  const smtpHost = normalizeEnvValue(process.env.SMTP_HOST);
+  const smtpUser = normalizeEnvValue(process.env.SMTP_USER);
+  const smtpPass = normalizeEnvValue(process.env.SMTP_PASS);
+
   // 1. If explicit SMTP credentials are provided in .env
-  if (process.env.SMTP_HOST && process.env.SMTP_USER) {
+  if (smtpHost && smtpUser) {
     const isSecure =
       process.env.SMTP_SECURE === "true" ||
       Number(process.env.SMTP_PORT) === 465;
 
     cachedTransporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
+      host: smtpHost,
       port: Number(process.env.SMTP_PORT) || 587,
       secure: isSecure,
       auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS,
+        user: smtpUser,
+        pass: smtpPass,
       },
     });
 
@@ -63,14 +375,73 @@ const getTransporter = async (): Promise<Transporter> => {
   }
 };
 
-const buildPasswordResetEmailContent = (
+const sendEmailViaNodemailer = async (
+  options: SendEmailOptions
+): Promise<SendMailResult> => {
+  const recipients = normalizeEmailList(options.to);
+  if (recipients.length === 0) {
+    return {
+      success: false,
+      provider: "nodemailer",
+      error: "Recipient email address is required.",
+    };
+  }
+
+  try {
+    const transporter = await getTransporter();
+    const fromAddress =
+      normalizeEnvValue(options.from) ??
+      normalizeEnvValue(process.env.EMAIL_FROM) ??
+      DEFAULT_NODEMAILER_FROM;
+
+    const info = await transporter.sendMail({
+      from: fromAddress,
+      to: recipients.join(", "),
+      subject: options.subject,
+      text: options.text,
+      html: options.html,
+      ...(options.replyTo ? { replyTo: options.replyTo } : {}),
+      ...(options.headers ? { headers: options.headers } : {}),
+    });
+
+    const previewUrl = nodemailer.getTestMessageUrl(info);
+
+    console.log("================================================================");
+    console.log(`[Nodemailer] Email sent to: ${recipients.join(", ")}`);
+    console.log(`[Nodemailer] Message ID: ${info.messageId}`);
+    if (previewUrl) {
+      console.log(`[Nodemailer] Ethereal Preview URL: ${previewUrl}`);
+    }
+    console.log("================================================================");
+
+    return {
+      success: true,
+      messageId: info.messageId,
+      previewUrl: previewUrl || false,
+      provider: "nodemailer",
+    };
+  } catch (error) {
+    console.error("[Nodemailer] Failed to send email:", error);
+    return {
+      success: false,
+      provider: "nodemailer",
+      error: error instanceof Error ? error.message : "Failed to send email via Nodemailer",
+    };
+  }
+};
+
+export const buildPasswordResetEmailContent = (
   displayName: string,
   resetUrl: string
 ) => {
   const subject = "Reset Your ChessCoin Password";
+  const textDisplayName = displayName?.trim() || "Player";
+  const htmlDisplayName = escapeHtml(displayName?.trim() || "Chessmaster");
+  const htmlResetUrl = escapeHtml(resetUrl);
+  const currentYear = new Date().getFullYear();
 
   const textContent = `
-Hello ${displayName || "Player"},
+Hello ${textDisplayName},
 
 We received a request to reset your password for ChessCoin.
 
@@ -207,14 +578,14 @@ ChessCoin Security Protocol
       <div class="badge-icon">🔄</div>
 
       <h2>Reset Your Password</h2>
-      <p>Hello <strong>${displayName || "Chessmaster"}</strong>,</p>
+      <p>Hello <strong>${htmlDisplayName}</strong>,</p>
       <p>
         We received a request to reset your password for your ChessCoin account.
         Click the button below to set a new password:
       </p>
 
       <div class="btn-container">
-        <a href="${resetUrl}" class="btn" target="_blank" rel="noopener noreferrer">
+        <a href="${htmlResetUrl}" class="btn" target="_blank" rel="noopener noreferrer">
           Reset Password &rarr;
         </a>
       </div>
@@ -223,7 +594,7 @@ ChessCoin Security Protocol
         Or copy and paste this link into your web browser:
       </p>
       <div class="link-fallback">
-        <a href="${resetUrl}" style="color: #38bdf8; text-decoration: none;">${resetUrl}</a>
+        <a href="${htmlResetUrl}" style="color: #38bdf8; text-decoration: none;">${htmlResetUrl}</a>
       </div>
 
       <p class="security-note">
@@ -231,7 +602,7 @@ ChessCoin Security Protocol
       </p>
 
       <div class="footer">
-        &copy; 2025 ChessCoin Protocol. All rights reserved.
+        &copy; ${currentYear} ChessCoin Protocol. All rights reserved.
       </div>
     </div>
   </div>
@@ -242,52 +613,20 @@ ChessCoin Security Protocol
   return { subject, textContent, htmlContent };
 };
 
-const sendViaResend = async (
-  apiKey: string,
-  from: string,
-  to: string,
-  subject: string,
-  text: string,
-  html: string
-): Promise<SendMailResult> => {
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from,
-      to: [to],
-      subject,
-      text,
-      html,
-    }),
-  });
+export const sendEmail = async (options: SendEmailOptions): Promise<SendMailResult> => {
+  try {
+    if (isResendConfigured()) {
+      return await sendEmailViaResend(options);
+    }
 
-  const data = (await response.json().catch(() => null)) as
-    | { id?: string; message?: string; name?: string }
-    | null;
-
-  if (!response.ok) {
-    const errMsg = data?.message || `Resend API error (${response.status})`;
-    console.error("[Resend] Failed to send email:", errMsg);
+    return await sendEmailViaNodemailer(options);
+  } catch (error) {
+    console.error("[MailService] Failed to send email:", error);
     return {
       success: false,
-      error: errMsg,
+      error: error instanceof Error ? error.message : "Failed to send email",
     };
   }
-
-  console.log("================================================================");
-  console.log(`[Resend] Password reset email sent to: ${to}`);
-  console.log(`[Resend] Message ID: ${data?.id || "unknown"}`);
-  console.log("================================================================");
-
-  return {
-    success: true,
-    messageId: data?.id,
-    previewUrl: false,
-  };
 };
 
 export const sendPasswordResetEmail = async (
@@ -301,53 +640,21 @@ export const sendPasswordResetEmail = async (
       resetUrl
     );
 
-    // Prefer Resend HTTPS API when RESEND_API_KEY is configured (works on Render free tier without SMTP ports)
-    const resendApiKey = process.env.RESEND_API_KEY?.trim();
-    if (resendApiKey) {
-      const resendFrom =
-        process.env.EMAIL_FROM?.trim() ||
-        "ChessCoin Security <onboarding@resend.dev>";
-      return await sendViaResend(
-        resendApiKey,
-        resendFrom,
-        to,
-        subject,
-        textContent,
-        htmlContent
-      );
-    }
-
-    const transporter = await getTransporter();
-    const fromAddress =
-      process.env.EMAIL_FROM || '"ChessCoin Security" <no-reply@chesscoin.org>';
-
-    const mailOptions = {
-      from: fromAddress,
+    const result = await sendEmail({
       to,
       subject,
       text: textContent,
       html: htmlContent,
-    };
+      tags: [{ name: "category", value: "password_reset" }],
+    });
 
-    const info = await transporter.sendMail(mailOptions);
-    const previewUrl = nodemailer.getTestMessageUrl(info);
-
-    console.log("================================================================");
-    console.log(`[Nodemailer] Password reset email sent to: ${to}`);
-    console.log(`[Nodemailer] Message ID: ${info.messageId}`);
-    if (previewUrl) {
-      console.log(`[Nodemailer] Ethereal Preview URL: ${previewUrl}`);
+    if (result.success && result.provider === "nodemailer") {
+      console.log(`[Nodemailer] Direct Reset URL: ${resetUrl}`);
     }
-    console.log(`[Nodemailer] Direct Reset URL: ${resetUrl}`);
-    console.log("================================================================");
 
-    return {
-      success: true,
-      messageId: info.messageId,
-      previewUrl: previewUrl || false,
-    };
+    return result;
   } catch (error) {
-    console.error("[MailService] Failed to send email:", error);
+    console.error("[MailService] Failed to send password reset email:", error);
     return {
       success: false,
       error: error instanceof Error ? error.message : "Failed to send email",
