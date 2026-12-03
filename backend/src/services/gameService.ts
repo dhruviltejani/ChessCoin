@@ -1,5 +1,6 @@
 import { pool, query } from "../config/db.js";
 import { enqueuePostGameJobs } from "./jobQueueService.js";
+import { DEFAULT_INITIAL_RATING } from "../utils/elo.js";
 import {
   replayAndVerifyGame,
   type GameResult,
@@ -774,4 +775,208 @@ export async function saveGameAnalysis(
   }
 
   return getGameDetail(gameId, userId);
+}
+
+type DashboardTimeClass = "bullet" | "blitz" | "rapid" | "classical";
+
+export interface DashboardTimeClassRating {
+  rating: number;
+  gamesCount: number;
+  winsCount: number;
+  lossesCount: number;
+  drawsCount: number;
+  provisional: boolean;
+  latestDelta: number | null;
+}
+
+export interface DashboardStatsResponse {
+  ratings: Record<DashboardTimeClass, DashboardTimeClassRating>;
+  summary: {
+    totalGames: number;
+    wins: number;
+    losses: number;
+    draws: number;
+    winRate: number;
+    nonLossRate: number;
+    pvpGames: number;
+    pvpWins: number;
+    pvpLosses: number;
+    pvpDraws: number;
+    pvpWinRate: number;
+    botGames: number;
+    botWins: number;
+    ratedGames: number;
+    ratedWins: number;
+    ratedWinRate: number;
+    analyzedGames: number;
+    avgAccuracy: number | null;
+    peakRating: number;
+  };
+  ratingMomentum: Array<{
+    gameId: string;
+    timeClass: DashboardTimeClass;
+    oldRating: number;
+    newRating: number;
+    delta: number;
+    createdAt: string;
+  }>;
+}
+
+function createEmptyTimeClassRating(): DashboardTimeClassRating {
+  return {
+    rating: DEFAULT_INITIAL_RATING,
+    gamesCount: 0,
+    winsCount: 0,
+    lossesCount: 0,
+    drawsCount: 0,
+    provisional: true,
+    latestDelta: null,
+  };
+}
+
+/**
+ * Aggregate real ratings, W/L/D counts, accuracy, peak rating, and recent rating momentum
+ * for a player directly from PostgreSQL.
+ */
+export async function getUserDashboardStats(
+  userId: string
+): Promise<DashboardStatsResponse> {
+  const [ratingsRes, latestDeltasRes, summaryRes, peakRes, momentumRes] = await Promise.all([
+    query(
+      `SELECT time_class, rating, games_count, wins_count, losses_count, draws_count, provisional
+       FROM player_ratings
+       WHERE user_id = $1`,
+      [userId]
+    ),
+    query(
+      `SELECT DISTINCT ON (time_class)
+         time_class,
+         delta
+       FROM rating_history
+       WHERE user_id = $1
+       ORDER BY time_class, created_at DESC, id DESC`,
+      [userId]
+    ),
+    query(
+      `SELECT
+         COUNT(*)::int AS total_games,
+         COUNT(*) FILTER (WHERE outcome = 'win')::int AS wins,
+         COUNT(*) FILTER (WHERE outcome = 'loss')::int AS losses,
+         COUNT(*) FILTER (WHERE outcome = 'draw')::int AS draws,
+         COUNT(*) FILTER (WHERE mode = 'pvp')::int AS pvp_games,
+         COUNT(*) FILTER (WHERE mode = 'pvp' AND outcome = 'win')::int AS pvp_wins,
+         COUNT(*) FILTER (WHERE mode = 'pvp' AND outcome = 'loss')::int AS pvp_losses,
+         COUNT(*) FILTER (WHERE mode = 'pvp' AND outcome = 'draw')::int AS pvp_draws,
+         COUNT(*) FILTER (WHERE mode = 'bot')::int AS bot_games,
+         COUNT(*) FILTER (WHERE mode = 'bot' AND outcome = 'win')::int AS bot_wins,
+         COUNT(*) FILTER (WHERE rated = true)::int AS rated_games,
+         COUNT(*) FILTER (WHERE rated = true AND outcome = 'win')::int AS rated_wins,
+         COUNT(user_accuracy)::int AS analyzed_games,
+         ROUND(AVG(user_accuracy)::numeric, 1) AS avg_accuracy
+       FROM player_games
+       WHERE user_id = $1`,
+      [userId]
+    ),
+    query(
+      `SELECT GREATEST(
+         COALESCE((SELECT MAX(rating) FROM player_ratings WHERE user_id = $1), $2),
+         COALESCE((SELECT MAX(new_rating) FROM rating_history WHERE user_id = $1), $2)
+       )::int AS peak_rating`,
+      [userId, DEFAULT_INITIAL_RATING]
+    ),
+    query(
+      `SELECT game_id, time_class, old_rating, new_rating, delta, created_at
+       FROM rating_history
+       WHERE user_id = $1
+       ORDER BY created_at DESC, id DESC
+       LIMIT 10`,
+      [userId]
+    ),
+  ]);
+
+  const ratings: Record<DashboardTimeClass, DashboardTimeClassRating> = {
+    bullet: createEmptyTimeClassRating(),
+    blitz: createEmptyTimeClassRating(),
+    rapid: createEmptyTimeClassRating(),
+    classical: createEmptyTimeClassRating(),
+  };
+
+  for (const row of ratingsRes.rows) {
+    const tc = row.time_class as DashboardTimeClass;
+    if (ratings[tc]) {
+      ratings[tc] = {
+        ...ratings[tc],
+        rating: Number(row.rating),
+        gamesCount: Number(row.games_count),
+        winsCount: Number(row.wins_count),
+        lossesCount: Number(row.losses_count),
+        drawsCount: Number(row.draws_count),
+        provisional: Boolean(row.provisional),
+      };
+    }
+  }
+
+  for (const row of latestDeltasRes.rows) {
+    const tc = row.time_class as DashboardTimeClass;
+    if (ratings[tc]) {
+      ratings[tc].latestDelta = Number(row.delta);
+    }
+  }
+
+  const s = summaryRes.rows[0] ?? {};
+  const totalGames = Number(s.total_games ?? 0);
+  const wins = Number(s.wins ?? 0);
+  const losses = Number(s.losses ?? 0);
+  const draws = Number(s.draws ?? 0);
+  const pvpGames = Number(s.pvp_games ?? 0);
+  const pvpWins = Number(s.pvp_wins ?? 0);
+  const pvpLosses = Number(s.pvp_losses ?? 0);
+  const pvpDraws = Number(s.pvp_draws ?? 0);
+  const botGames = Number(s.bot_games ?? 0);
+  const botWins = Number(s.bot_wins ?? 0);
+  const ratedGames = Number(s.rated_games ?? 0);
+  const ratedWins = Number(s.rated_wins ?? 0);
+  const analyzedGames = Number(s.analyzed_games ?? 0);
+  const avgAccuracy =
+    s.avg_accuracy !== null && s.avg_accuracy !== undefined
+      ? Number(s.avg_accuracy)
+      : null;
+
+  const peakRating = Number(peakRes.rows[0]?.peak_rating ?? DEFAULT_INITIAL_RATING);
+
+  const ratingMomentum = [...momentumRes.rows].reverse().map((row) => ({
+    gameId: row.game_id as string,
+    timeClass: row.time_class as DashboardTimeClass,
+    oldRating: Number(row.old_rating),
+    newRating: Number(row.new_rating),
+    delta: Number(row.delta),
+    createdAt:
+      row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+  }));
+
+  return {
+    ratings,
+    summary: {
+      totalGames,
+      wins,
+      losses,
+      draws,
+      winRate: totalGames > 0 ? Math.round((wins / totalGames) * 100) : 0,
+      nonLossRate: totalGames > 0 ? Math.round(((wins + draws) / totalGames) * 100) : 0,
+      pvpGames,
+      pvpWins,
+      pvpLosses,
+      pvpDraws,
+      pvpWinRate: pvpGames > 0 ? Math.round((pvpWins / pvpGames) * 100) : 0,
+      botGames,
+      botWins,
+      ratedGames,
+      ratedWins,
+      ratedWinRate: ratedGames > 0 ? Math.round((ratedWins / ratedGames) * 100) : 0,
+      analyzedGames,
+      avgAccuracy,
+      peakRating,
+    },
+    ratingMomentum,
+  };
 }

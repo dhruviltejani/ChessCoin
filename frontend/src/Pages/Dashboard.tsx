@@ -26,11 +26,12 @@ import { CHESS_BOTS } from "../data/chessBots";
 import { useCurrentPlayer } from "../hooks/useAuth";
 import {
   downloadHistoryPgn,
+  fetchDashboardStats,
   fetchGameHistory,
+  type DashboardStatsResponse,
   type GameHistoryItem,
   type TimeClass,
 } from "../lib/gamesApi";
-import { fetchMyRatings, type PlayerRatingsMap } from "../lib/pvpApi";
 
 // --- SUB-COMPONENTS FOR DASHBOARD ---
 
@@ -94,9 +95,10 @@ const CircularGauge: React.FC<CircularGaugeProps> = ({
   color,
   label,
 }) => {
+  const clamped = Math.max(0, Math.min(100, percentage));
   const radius = 24;
   const circumference = 2 * Math.PI * radius;
-  const strokeDashoffset = circumference - (percentage / 100) * circumference;
+  const strokeDashoffset = circumference - (clamped / 100) * circumference;
 
   return (
     <div className="flex flex-col items-center flex-1">
@@ -123,7 +125,7 @@ const CircularGauge: React.FC<CircularGaugeProps> = ({
           />
         </svg>
         <span className="absolute text-xs font-extrabold text-white">
-          {percentage}%
+          {clamped}%
         </span>
       </div>
       <span className="text-[9px] font-bold text-zinc-400 uppercase tracking-wider text-center mt-2 leading-tight">
@@ -133,34 +135,101 @@ const CircularGauge: React.FC<CircularGaugeProps> = ({
   );
 };
 
-const MomentumSparkline: React.FC = () => (
-  <div className="w-full pt-2">
-    <svg viewBox="0 0 240 55" className="w-full h-12 overflow-visible">
-      <defs>
-        <linearGradient id="sparkline-grad" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stopColor="#10b981" stopOpacity="0.25" />
-          <stop offset="100%" stopColor="#10b981" stopOpacity="0.0" />
-        </linearGradient>
-      </defs>
-      {/* Subtle area below the line */}
-      <path
-        d="M 5,42 Q 35,46 65,34 T 125,28 T 175,18 T 232,10 L 232,55 L 5,55 Z"
-        fill="url(#sparkline-grad)"
-      />
-      {/* Sparkline curve */}
-      <path
-        d="M 5,42 Q 35,46 65,34 T 125,28 T 175,18 T 232,10"
-        fill="none"
-        stroke="#10b981"
-        strokeWidth="2.5"
-        strokeLinecap="round"
-      />
-      {/* End Dot with subtle ping */}
-      <circle cx="232" cy="10" r="5" fill="#10b981" fillOpacity="0.3" className="animate-ping" />
-      <circle cx="232" cy="10" r="3.5" fill="#34d399" />
-    </svg>
-  </div>
-);
+interface MomentumSparklineProps {
+  points: DashboardStatsResponse["ratingMomentum"];
+}
+
+const MomentumSparkline: React.FC<MomentumSparklineProps> = ({ points }) => {
+  if (points.length === 0) {
+    return (
+      <div className="w-full pt-2 space-y-2">
+        <svg viewBox="0 0 240 44" className="w-full h-10 overflow-visible">
+          <line
+            x1="4"
+            y1="22"
+            x2="236"
+            y2="22"
+            stroke="#27272a"
+            strokeWidth="2"
+            strokeDasharray="4 4"
+            strokeLinecap="round"
+          />
+        </svg>
+        <p className="text-[11px] text-zinc-500">
+          Play rated PvP matches to track your rating momentum.
+        </p>
+      </div>
+    );
+  }
+
+  const width = 240;
+  const padX = 6;
+  const topY = 8;
+  const bottomY = 46;
+  const spanX = width - padX * 2;
+  const spanY = bottomY - topY;
+
+  const ratings = points.map((p) => p.newRating);
+  const minR = Math.min(...ratings);
+  const maxR = Math.max(...ratings);
+  const rangeR = maxR - minR;
+
+  const coords = points.map((p, idx) => {
+    const x =
+      points.length === 1
+        ? width - padX
+        : padX + (idx / (points.length - 1)) * spanX;
+    const y =
+      rangeR === 0
+        ? topY + spanY / 2
+        : bottomY - ((p.newRating - minR) / rangeR) * spanY;
+    return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)) };
+  });
+
+  const lineCoords =
+    coords.length === 1 ? [{ x: padX, y: coords[0].y }, coords[0]] : coords;
+  const linePath = lineCoords
+    .map((pt, i) => `${i === 0 ? "M" : "L"} ${pt.x},${pt.y}`)
+    .join(" ");
+  const areaPath = `${linePath} L ${lineCoords[lineCoords.length - 1].x},55 L ${lineCoords[0].x},55 Z`;
+
+  const firstRating = points[0].oldRating;
+  const lastRating = points[points.length - 1].newRating;
+  const isPositive = lastRating >= firstRating;
+  const strokeColor = isPositive ? "#10b981" : "#f43f5e";
+  const dotColor = isPositive ? "#34d399" : "#fb7185";
+  const lastPt = lineCoords[lineCoords.length - 1];
+
+  return (
+    <div className="w-full pt-2 space-y-1">
+      <svg viewBox="0 0 240 55" className="w-full h-12 overflow-visible">
+        <defs>
+          <linearGradient id="sparkline-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stopColor={strokeColor} stopOpacity="0.25" />
+            <stop offset="100%" stopColor={strokeColor} stopOpacity="0.0" />
+          </linearGradient>
+        </defs>
+        <path d={areaPath} fill="url(#sparkline-grad)" />
+        <path
+          d={linePath}
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx={lastPt.x} cy={lastPt.y} r="5" fill={strokeColor} fillOpacity="0.3" className="animate-ping" />
+        <circle cx={lastPt.x} cy={lastPt.y} r="3.5" fill={dotColor} />
+      </svg>
+      <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400">
+        <span>Start: {firstRating}</span>
+        <span className={isPositive ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
+          Latest: {lastRating}
+        </span>
+      </div>
+    </div>
+  );
+};
 
 // --- MAIN DASHBOARD COMPONENT ---
 
@@ -233,17 +302,27 @@ export const Dashboard = () => {
   const [isExportingPgn, setIsExportingPgn] = useState<boolean>(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [ratings, setRatings] = useState<PlayerRatingsMap | null>(null);
+  const [dashboardStats, setDashboardStats] = useState<DashboardStatsResponse | null>(null);
+  const [statsLoaded, setStatsLoaded] = useState<boolean>(false);
+
+  const isLoadingStats = isAuthenticated && !statsLoaded;
+  const ratings = dashboardStats?.ratings ?? null;
+  const summary = dashboardStats?.summary ?? null;
 
   useEffect(() => {
     if (!isAuthenticated) return;
     let cancelled = false;
-    fetchMyRatings()
-      .then((r) => {
-        if (!cancelled) setRatings(r);
+    fetchDashboardStats()
+      .then((stats) => {
+        if (!cancelled) {
+          setDashboardStats(stats);
+          setStatsLoaded(true);
+        }
       })
       .catch(() => {
-        // Keep defaults if offline
+        if (!cancelled) {
+          setStatsLoaded(true);
+        }
       });
     return () => {
       cancelled = true;
@@ -1017,11 +1096,16 @@ export const Dashboard = () => {
               <div className="xl:col-span-4 space-y-6">
                 {/* 1. YOUR STATS CARD */}
                 <div className="rounded-2xl sm:rounded-3xl bg-[#0c101a]/95 border border-zinc-800/80 p-5 shadow-xl space-y-4">
-                  <div className="flex items-center gap-2">
-                    <BarChart2 className="h-4 w-4 text-cyan-400" />
-                    <h2 className="text-xs sm:text-sm font-bold tracking-wider text-white uppercase">
-                      YOUR STATS
-                    </h2>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <BarChart2 className="h-4 w-4 text-cyan-400" />
+                      <h2 className="text-xs sm:text-sm font-bold tracking-wider text-white uppercase">
+                        YOUR STATS
+                      </h2>
+                    </div>
+                    {isLoadingStats && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+                    )}
                   </div>
 
                   {/* Rating Stats Subsection */}
@@ -1030,95 +1114,99 @@ export const Dashboard = () => {
                       RATING STATS
                     </span>
                     <div className="space-y-2.5">
-                      {/* Bullet */}
-                      <div className="flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2 text-zinc-300">
-                          <Flame className="h-3.5 w-3.5 text-cyan-400" />
-                          <span>Bullet</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-white">1428</span>
-                          <span className="text-[11px] font-semibold text-emerald-400">+12</span>
-                        </div>
-                      </div>
+                      {(
+                        [
+                          { id: "bullet", label: "Bullet", Icon: Flame, iconClass: "text-cyan-400" },
+                          { id: "blitz", label: "Blitz", Icon: Zap, iconClass: "text-amber-400" },
+                          { id: "rapid", label: "Rapid", Icon: Clock, iconClass: "text-emerald-400" },
+                          { id: "classical", label: "Classical", Icon: Hourglass, iconClass: "text-sky-400" },
+                        ] as const
+                      ).map(({ id, label, Icon, iconClass }) => {
+                        const row = ratings?.[id];
+                        const ratingVal = row?.rating ?? 1200;
+                        const deltaVal = row?.latestDelta ?? null;
+                        const deltaText =
+                          deltaVal === null
+                            ? "—"
+                            : deltaVal > 0
+                            ? `+${deltaVal}`
+                            : String(deltaVal);
+                        const deltaClass =
+                          deltaVal === null
+                            ? "text-zinc-500"
+                            : deltaVal > 0
+                            ? "text-emerald-400"
+                            : deltaVal < 0
+                            ? "text-rose-400"
+                            : "text-zinc-400";
 
-                      {/* Blitz */}
-                      <div className="flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2 text-zinc-300">
-                          <Zap className="h-3.5 w-3.5 text-amber-400" />
-                          <span>Blitz</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-white">1542</span>
-                          <span className="text-[11px] font-semibold text-emerald-400">+24</span>
-                        </div>
-                      </div>
-
-                      {/* Rapid */}
-                      <div className="flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2 text-zinc-300">
-                          <Clock className="h-3.5 w-3.5 text-emerald-400" />
-                          <span>Rapid</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-white">1618</span>
-                          <span className="text-[11px] font-semibold text-emerald-400">-8</span>
-                        </div>
-                      </div>
-
-                      {/* Classical */}
-                      <div className="flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2 text-zinc-300">
-                          <Hourglass className="h-3.5 w-3.5 text-sky-400" />
-                          <span>Classical</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-white">1684</span>
-                          <span className="text-[11px] font-semibold text-emerald-400">+5</span>
-                        </div>
-                      </div>
+                        return (
+                          <div key={id} className="flex items-center justify-between text-xs">
+                            <div className="flex items-center gap-2 text-zinc-300">
+                              <Icon className={`h-3.5 w-3.5 ${iconClass}`} />
+                              <span>{label}</span>
+                            </div>
+                            <div className="flex items-center gap-2 font-mono">
+                              <span className="font-bold text-white tabular-nums">{ratingVal}</span>
+                              <span className={`text-[11px] font-semibold w-8 text-right tabular-nums ${deltaClass}`}>
+                                {deltaText}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
 
-                  {/* League Stats Subsection */}
+                  {/* Overall Match Record Subsection (PostgreSQL player_games + player_ratings) */}
                   <div className="pt-4 border-t border-zinc-800/80">
                     <div className="flex items-center justify-between mb-3">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                        LEAGUE STATS
+                        OVERALL RECORD
                       </span>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
-                        GOLD LEAGUE
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 font-mono">
+                        PEAK {summary?.peakRating ?? 1200}
                       </span>
                     </div>
 
                     <div className="grid grid-cols-2 gap-3 mb-3">
                       <div>
-                        <span className="text-[10px] text-zinc-400 block">Position</span>
-                        <span className="text-base font-bold text-white">#18</span>
+                        <span className="text-[10px] text-zinc-400 block">Games Played</span>
+                        <span className="text-base font-bold text-white tabular-nums">
+                          {summary?.totalGames ?? 0}
+                        </span>
                       </div>
                       <div>
-                        <span className="text-[10px] text-zinc-400 block">Points</span>
-                        <span className="text-base font-bold text-amber-400">842</span>
+                        <span className="text-[10px] text-zinc-400 block">Avg Accuracy</span>
+                        <span className="text-base font-bold text-amber-400 tabular-nums">
+                          {summary?.avgAccuracy !== null && summary?.avgAccuracy !== undefined
+                            ? `${summary.avgAccuracy.toFixed(1)}%`
+                            : "—"}
+                        </span>
                       </div>
                     </div>
 
                     <div className="flex items-center justify-between text-xs py-2 px-3 rounded-xl bg-zinc-900/60 border border-zinc-800/60">
                       <span className="text-zinc-400">W / L / D</span>
-                      <span className="font-bold">
-                        <span className="text-emerald-400">32</span>
+                      <span className="font-bold font-mono tabular-nums">
+                        <span className="text-emerald-400">{summary?.wins ?? 0}</span>
                         <span className="text-zinc-500"> / </span>
-                        <span className="text-rose-400">14</span>
+                        <span className="text-rose-400">{summary?.losses ?? 0}</span>
                         <span className="text-zinc-500"> / </span>
-                        <span className="text-zinc-400">8</span>
+                        <span className="text-zinc-400">{summary?.draws ?? 0}</span>
                       </span>
                     </div>
 
                     <button
                       type="button"
-                      onClick={() => handleNavigateTab("leagues")}
+                      onClick={() =>
+                        document
+                          .getElementById("game-history")
+                          ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                      }
                       className="mt-3.5 w-full py-2 px-3 rounded-xl border border-zinc-700/80 bg-zinc-800/40 hover:bg-zinc-800 text-xs font-bold text-zinc-300 hover:text-white flex items-center justify-center gap-1 transition cursor-pointer"
                     >
-                      <span>VIEW STATS</span>
+                      <span>VIEW GAME HISTORY</span>
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   </div>
@@ -1175,9 +1263,25 @@ export const Dashboard = () => {
 
                   {/* 3 Circular Gauges */}
                   <div className="flex items-center justify-between gap-2 pt-1">
-                    <CircularGauge percentage={57} color="#00bcd4" label="CHESS CAP" />
-                    <CircularGauge percentage={62} color="#f59e0b" label="LEAGUE RATIO" />
-                    <CircularGauge percentage={48} color="#06b6d4" label="TOURNEY DOMINANCE" />
+                    <CircularGauge
+                      percentage={summary?.winRate ?? 0}
+                      color="#00bcd4"
+                      label="WIN RATE"
+                    />
+                    <CircularGauge
+                      percentage={
+                        summary?.avgAccuracy !== null && summary?.avgAccuracy !== undefined
+                          ? Math.round(summary.avgAccuracy)
+                          : 0
+                      }
+                      color="#f59e0b"
+                      label="AVG ACCURACY"
+                    />
+                    <CircularGauge
+                      percentage={summary?.nonLossRate ?? 0}
+                      color="#06b6d4"
+                      label="UNBEATEN"
+                    />
                   </div>
 
                   {/* Sparkline Rating Momentum */}
@@ -1185,7 +1289,7 @@ export const Dashboard = () => {
                     <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
                       RATING MOMENTUM (LAST 10 MATCHES)
                     </span>
-                    <MomentumSparkline />
+                    <MomentumSparkline points={dashboardStats?.ratingMomentum ?? []} />
                   </div>
                 </div>
               </div>
