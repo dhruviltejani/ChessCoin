@@ -1,20 +1,30 @@
-import crypto from "node:crypto";
 import nodemailer from "nodemailer";
 import type { Transporter } from "nodemailer";
-import {
-  Resend,
-  type CreateEmailOptions,
-  type CreateEmailRequestOptions,
-  type ErrorResponse,
-  type Tag,
-} from "resend";
+import MailjetImport, {
+  type LibraryResponse,
+  type SendEmailV3_1,
+} from "node-mailjet";
+
+export type MailjetConstructor = typeof MailjetImport.default;
+export type MailjetClientInstance = InstanceType<MailjetConstructor>;
+
+const MailjetCtor =
+  (MailjetImport as unknown as { default?: MailjetConstructor }).default ??
+  (MailjetImport as unknown as MailjetConstructor);
+
+export type MailjetRequestData = string | Record<string, unknown>;
 
 export interface SendMailResult {
   success: boolean;
   messageId?: string;
   previewUrl?: string | false;
-  provider?: "resend" | "nodemailer";
+  provider?: "mailjet" | "nodemailer";
   error?: string;
+}
+
+export interface EmailTag {
+  name: string;
+  value: string;
 }
 
 export interface SendEmailOptions {
@@ -24,26 +34,54 @@ export interface SendEmailOptions {
   text: string;
   from?: string;
   replyTo?: string | string[];
-  tags?: Tag[];
+  tags?: EmailTag[];
   headers?: Record<string, string>;
+  customId?: string;
   idempotencyKey?: string;
 }
 
-export interface ResendEmailClient {
-  emails: Pick<Resend["emails"], "send">;
+export interface MailjetRequestResult<Body = SendEmailV3_1.Response> {
+  body: Body;
+  response?: LibraryResponse<Body>["response"];
 }
 
-const DEFAULT_RESEND_FROM = "ChessCoin Security <onboarding@resend.dev>";
+export interface MailjetEmailClient {
+  post(
+    resource: string,
+    config?: { version?: `v${number}` | `v${number}.${number}` }
+  ): {
+    request<Body extends MailjetRequestData = SendEmailV3_1.Response>(
+      data?: MailjetRequestData
+    ): Promise<MailjetRequestResult<Body>>;
+  };
+}
+
+const DEFAULT_MAILJET_FROM = "ChessCoin Security <no-reply@chesscoin.org>";
 const DEFAULT_NODEMAILER_FROM = '"ChessCoin Security" <no-reply@chesscoin.org>';
-const RESEND_REQUEST_TIMEOUT_MS = 15_000;
-const MAX_RESEND_ATTEMPTS = 2;
-const RESEND_RETRY_DELAY_MS = 400;
+const MAILJET_REQUEST_TIMEOUT_MS = 15_000;
+const MAX_MAILJET_ATTEMPTS = 2;
+const MAILJET_RETRY_DELAY_MS = 400;
+const MAILJET_CUSTOM_ID_MAX_LEN = 64;
+const MAILJET_CUSTOM_CAMPAIGN_MAX_LEN = 255;
+
+const TRANSIENT_NETWORK_CODES = new Set([
+  "ECONNABORTED",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "EPIPE",
+  "ERR_NETWORK",
+  "ETIMEDOUT",
+]);
 
 let cachedTransporter: Transporter | null = null;
-let cachedResendEntry: {
+let cachedMailjetEntry: {
   apiKey: string;
-  baseUrl: string | undefined;
-  client: Resend;
+  apiSecret: string;
+  host: string | undefined;
+  timeoutMs: number;
+  client: MailjetClientInstance;
 } | null = null;
 
 function normalizeEnvValue(value: string | undefined): string | undefined {
@@ -65,6 +103,17 @@ function normalizeEmailList(value: string | string[] | undefined): string[] {
   return items.map((item) => item.trim()).filter(Boolean);
 }
 
+function parseEmailAddress(raw: string): SendEmailV3_1.EmailAddressTo {
+  const trimmed = raw.trim();
+  const angleMatch = trimmed.match(/^(.*?)<([^<>]+)>$/);
+  if (angleMatch) {
+    const email = angleMatch[2].trim();
+    const name = normalizeEnvValue(angleMatch[1]);
+    return name ? { Email: email, Name: name } : { Email: email };
+  }
+  return { Email: trimmed };
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
@@ -78,90 +127,242 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export const getResendApiKey = (): string | undefined =>
-  normalizeEnvValue(process.env.RESEND_API_KEY);
+export const getMailjetApiKey = (): string | undefined =>
+  normalizeEnvValue(process.env.MAILJET_API_KEY) ??
+  normalizeEnvValue(process.env.MJ_APIKEY_PUBLIC);
 
-export const isResendConfigured = (): boolean => Boolean(getResendApiKey());
+export const getMailjetApiSecret = (): string | undefined =>
+  normalizeEnvValue(process.env.MAILJET_API_SECRET) ??
+  normalizeEnvValue(process.env.MJ_APIKEY_PRIVATE);
+
+export const isMailjetConfigured = (): boolean =>
+  Boolean(getMailjetApiKey() && getMailjetApiSecret());
+
+const resolveMailjetHost = (hostOverride?: string): string | undefined => {
+  const raw =
+    normalizeEnvValue(hostOverride) ??
+    normalizeEnvValue(process.env.MAILJET_HOST) ??
+    normalizeEnvValue(process.env.MAILJET_BASE_URL);
+  if (!raw) return undefined;
+  return raw.replace(/^https?:\/\//i, "").replace(/\/+$/, "") || undefined;
+};
 
 /**
- * Lazily creates and caches a Resend SDK client keyed by API key and base URL.
+ * Lazily creates and caches a Mailjet SDK client keyed by credentials, host, and timeout.
  * Lazy construction avoids throwing during ESM module evaluation before dotenv.config() runs.
  */
-export const getResendClient = (apiKeyOverride?: string): Resend => {
-  const apiKey = normalizeEnvValue(apiKeyOverride) ?? getResendApiKey();
+export const getMailjetClient = (overrides?: {
+  apiKey?: string;
+  apiSecret?: string;
+  host?: string;
+  timeoutMs?: number;
+}): MailjetClientInstance => {
+  const apiKey = normalizeEnvValue(overrides?.apiKey) ?? getMailjetApiKey();
+  const apiSecret =
+    normalizeEnvValue(overrides?.apiSecret) ?? getMailjetApiSecret();
+
   if (!apiKey) {
-    throw new Error("RESEND_API_KEY is not configured.");
+    throw new Error("MAILJET_API_KEY is not configured.");
+  }
+  if (!apiSecret) {
+    throw new Error("MAILJET_API_SECRET is not configured.");
   }
 
-  const baseUrl = normalizeEnvValue(process.env.RESEND_BASE_URL);
+  const host = resolveMailjetHost(overrides?.host);
+  const timeoutMs = overrides?.timeoutMs ?? MAILJET_REQUEST_TIMEOUT_MS;
+
   if (
-    cachedResendEntry &&
-    cachedResendEntry.apiKey === apiKey &&
-    cachedResendEntry.baseUrl === baseUrl
+    cachedMailjetEntry &&
+    cachedMailjetEntry.apiKey === apiKey &&
+    cachedMailjetEntry.apiSecret === apiSecret &&
+    cachedMailjetEntry.host === host &&
+    cachedMailjetEntry.timeoutMs === timeoutMs
   ) {
-    return cachedResendEntry.client;
+    return cachedMailjetEntry.client;
   }
 
-  const client = new Resend(apiKey, baseUrl ? { baseUrl } : undefined);
-  cachedResendEntry = { apiKey, baseUrl, client };
+  const client = new MailjetCtor({
+    apiKey,
+    apiSecret,
+    ...(host ? { config: { host } } : {}),
+    options: { timeout: timeoutMs },
+  });
+
+  cachedMailjetEntry = { apiKey, apiSecret, host, timeoutMs, client };
   return client;
 };
 
-const resolveResendFromAddress = (overrideFrom?: string): string =>
+const resolveMailjetFromAddress = (overrideFrom?: string): string =>
   normalizeEnvValue(overrideFrom) ??
-  normalizeEnvValue(process.env.RESEND_FROM) ??
+  normalizeEnvValue(process.env.MAILJET_FROM) ??
   normalizeEnvValue(process.env.EMAIL_FROM) ??
-  DEFAULT_RESEND_FROM;
+  DEFAULT_MAILJET_FROM;
 
-function isTransientResendError(error: ErrorResponse): boolean {
-  if (error.name === "rate_limit_exceeded" || error.statusCode === 429) {
+interface MailjetErrorDetails {
+  statusCode: number | null;
+  code: string | undefined;
+  errorCode: string | undefined;
+  message: string;
+  isTimeout: boolean;
+}
+
+interface MailjetThrownShape {
+  statusCode?: number | null;
+  code?: string;
+  name?: string;
+  message?: string;
+  originalMessage?: string;
+  ErrorMessage?: string;
+  ErrorCode?: string;
+  response?: {
+    status?: number;
+    data?: {
+      ErrorMessage?: string;
+      ErrorCode?: string;
+      Messages?: Array<{
+        Status?: string;
+        Errors?: Array<{
+          ErrorCode?: string;
+          StatusCode?: number;
+          ErrorMessage?: string;
+        }>;
+      }>;
+    };
+  } | null;
+}
+
+function extractMailjetErrorDetails(error: unknown): MailjetErrorDetails {
+  const shape = (typeof error === "object" && error !== null
+    ? error
+    : {}) as MailjetThrownShape;
+
+  const firstMessageError = shape.response?.data?.Messages?.[0]?.Errors?.[0];
+  const rawStatus =
+    typeof shape.statusCode === "number"
+      ? shape.statusCode
+      : typeof shape.response?.status === "number"
+      ? shape.response.status
+      : typeof firstMessageError?.StatusCode === "number"
+      ? firstMessageError.StatusCode
+      : null;
+
+  const code = typeof shape.code === "string" ? shape.code : undefined;
+  const errorCode =
+    firstMessageError?.ErrorCode ??
+    shape.ErrorCode ??
+    shape.response?.data?.ErrorCode;
+
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof shape.message === "string"
+      ? shape.message
+      : "Failed to send email via Mailjet.";
+
+  const originalMessage =
+    shape.originalMessage &&
+    !/^Request failed with status code \d+$/i.test(shape.originalMessage)
+      ? shape.originalMessage
+      : undefined;
+
+  const detailMessage =
+    firstMessageError?.ErrorMessage ||
+    shape.ErrorMessage ||
+    shape.response?.data?.ErrorMessage ||
+    originalMessage ||
+    rawMessage;
+
+  const isTimeout =
+    code === "ECONNABORTED" ||
+    code === "ETIMEDOUT" ||
+    shape.name === "TimeoutError" ||
+    shape.name === "AbortError" ||
+    /timeout of \d+ms exceeded|timed out/i.test(rawMessage);
+
+  return {
+    statusCode: rawStatus,
+    code,
+    errorCode,
+    message: detailMessage,
+    isTimeout,
+  };
+}
+
+function isTransientMailjetError(details: MailjetErrorDetails): boolean {
+  if (details.isTimeout) {
     return true;
   }
-  if (error.statusCode !== null && error.statusCode >= 500) {
+  if (details.statusCode === 429) {
     return true;
   }
-  if (error.statusCode === null && error.name === "application_error") {
+  if (details.statusCode !== null && details.statusCode >= 500) {
+    return true;
+  }
+  if (details.code && TRANSIENT_NETWORK_CODES.has(details.code)) {
+    return true;
+  }
+  if (
+    details.statusCode === null &&
+    /fetch failed|network|socket hang up|econnreset|etimedout|eai_again/i.test(
+      details.message
+    )
+  ) {
     return true;
   }
   return false;
 }
 
-function isTransientThrownError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  if (error.name === "TimeoutError" || error.name === "AbortError") {
-    return true;
-  }
-  return /fetch failed|network|econnreset|etimedout|eai_again/i.test(error.message);
-}
+function formatMailjetError(
+  details: MailjetErrorDetails,
+  timeoutMs: number
+): string {
+  const statusLabel =
+    details.statusCode !== null ? ` (${details.statusCode})` : "";
 
-function formatResendError(error: ErrorResponse): string {
-  const statusLabel = error.statusCode !== null ? ` (${error.statusCode})` : "";
-  if (error.name === "invalid_api_key" || error.name === "missing_api_key") {
-    return `Resend authentication failed${statusLabel}: ${error.message}`;
+  if (details.isTimeout) {
+    return `Mailjet request timed out after ${timeoutMs}ms.`;
   }
-  if (error.name === "rate_limit_exceeded") {
+  if (details.statusCode === 401) {
+    return `Mailjet authentication failed${statusLabel}: ${details.message}`;
+  }
+  if (details.statusCode === 403) {
+    return `Mailjet authorization failed${statusLabel}: ${details.message}`;
+  }
+  if (details.statusCode === 429) {
     return "Email service rate limit exceeded. Please wait a moment and try again.";
   }
-  if (error.name === "daily_quota_exceeded" || error.name === "monthly_quota_exceeded") {
-    return `Resend email quota exceeded${statusLabel}: ${error.message}`;
-  }
-  return error.message || `Resend API error${statusLabel}`;
+  return details.message || `Mailjet API error${statusLabel}`;
 }
 
-export const sendEmailViaResend = async (
+function formatResponseLevelError(
+  error: SendEmailV3_1.ResponseError | undefined
+): string {
+  if (!error) {
+    return "Mailjet rejected the email message.";
+  }
+  const codePrefix = error.ErrorCode ? `[${error.ErrorCode}] ` : "";
+  return `${codePrefix}${error.ErrorMessage || "Mailjet rejected the email message."}`;
+}
+
+export const sendEmailViaMailjet = async (
   options: SendEmailOptions,
   overrides?: {
     apiKey?: string;
-    client?: ResendEmailClient;
+    apiSecret?: string;
+    host?: string;
+    client?: MailjetEmailClient;
     retryDelayMs?: number;
     timeoutMs?: number;
   }
 ): Promise<SendMailResult> => {
-  const recipients = normalizeEmailList(options.to);
+  const recipients = normalizeEmailList(options.to)
+    .map(parseEmailAddress)
+    .filter((addr) => Boolean(addr.Email));
+
   if (recipients.length === 0) {
     return {
       success: false,
-      provider: "resend",
+      provider: "mailjet",
       error: "Recipient email address is required.",
     };
   }
@@ -169,7 +370,7 @@ export const sendEmailViaResend = async (
   if (!options.subject.trim()) {
     return {
       success: false,
-      provider: "resend",
+      provider: "mailjet",
       error: "Email subject is required.",
     };
   }
@@ -177,126 +378,178 @@ export const sendEmailViaResend = async (
   if (!options.html?.trim() && !options.text?.trim()) {
     return {
       success: false,
-      provider: "resend",
+      provider: "mailjet",
       error: "Email body (html or text) is required.",
     };
   }
 
-  let client: ResendEmailClient;
-  try {
-    client = overrides?.client ?? getResendClient(overrides?.apiKey);
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Failed to initialize Resend client.";
-    console.error("[Resend] Configuration error:", message);
+  const from = parseEmailAddress(resolveMailjetFromAddress(options.from));
+  if (!from.Email) {
     return {
       success: false,
-      provider: "resend",
+      provider: "mailjet",
+      error: "Sender email address is required.",
+    };
+  }
+
+  const timeoutMs = overrides?.timeoutMs ?? MAILJET_REQUEST_TIMEOUT_MS;
+  const retryDelayMs = overrides?.retryDelayMs ?? MAILJET_RETRY_DELAY_MS;
+
+  let client: MailjetEmailClient;
+  try {
+    client =
+      overrides?.client ??
+      getMailjetClient({
+        apiKey: overrides?.apiKey,
+        apiSecret: overrides?.apiSecret,
+        host: overrides?.host,
+        timeoutMs,
+      });
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : "Failed to initialize Mailjet client.";
+    console.error("[Mailjet] Configuration error:", message);
+    return {
+      success: false,
+      provider: "mailjet",
       error: message,
     };
   }
 
-  const from = resolveResendFromAddress(options.from);
-  const replyTo = normalizeEmailList(
+  const replyToList = normalizeEmailList(
     options.replyTo ?? normalizeEnvValue(process.env.EMAIL_REPLY_TO)
-  );
+  )
+    .map(parseEmailAddress)
+    .filter((addr) => Boolean(addr.Email));
 
-  const payload: CreateEmailOptions = {
-    from,
-    to: recipients,
-    subject: options.subject,
-    html: options.html,
-    text: options.text,
-    ...(replyTo.length > 0 ? { replyTo } : {}),
-    ...(options.tags && options.tags.length > 0 ? { tags: options.tags } : {}),
-    ...(options.headers ? { headers: options.headers } : {}),
+  const categoryTag = options.tags
+    ?.find((tag) => tag.name === "category")
+    ?.value?.trim();
+  const rawCampaign =
+    categoryTag ||
+    options.tags
+      ?.map((tag) => `${tag.name}:${tag.value}`)
+      .join(",")
+      .trim();
+  const customCampaign = rawCampaign
+    ? rawCampaign.slice(0, MAILJET_CUSTOM_CAMPAIGN_MAX_LEN)
+    : undefined;
+
+  const rawCustomId =
+    normalizeEnvValue(options.customId) ??
+    normalizeEnvValue(options.idempotencyKey);
+  const customId = rawCustomId
+    ? rawCustomId.slice(0, MAILJET_CUSTOM_ID_MAX_LEN)
+    : undefined;
+
+  const message: SendEmailV3_1.Message = {
+    From: from,
+    To: recipients,
+    Subject: options.subject,
+    ...(options.text?.trim() ? { TextPart: options.text } : {}),
+    ...(options.html?.trim() ? { HTMLPart: options.html } : {}),
+    ...(replyToList.length > 0 ? { ReplyTo: replyToList[0] } : {}),
+    ...(customCampaign ? { CustomCampaign: customCampaign } : {}),
+    ...(customId ? { CustomID: customId } : {}),
+    ...(options.headers && Object.keys(options.headers).length > 0
+      ? { Headers: options.headers }
+      : {}),
   };
 
-  const idempotencyKey = options.idempotencyKey?.trim() || crypto.randomUUID();
-  const timeoutMs = overrides?.timeoutMs ?? RESEND_REQUEST_TIMEOUT_MS;
-  const retryDelayMs = overrides?.retryDelayMs ?? RESEND_RETRY_DELAY_MS;
+  const payload: SendEmailV3_1.Body = {
+    Messages: [message],
+  };
 
-  for (let attempt = 1; attempt <= MAX_RESEND_ATTEMPTS; attempt++) {
-    const requestOptions: CreateEmailRequestOptions = {
-      idempotencyKey,
-      signal: AbortSignal.timeout(timeoutMs),
-    };
-
+  for (let attempt = 1; attempt <= MAX_MAILJET_ATTEMPTS; attempt++) {
     try {
-      const { data, error } = await client.emails.send(payload, requestOptions);
+      const response = await client
+        .post("send", { version: "v3.1" })
+        .request<SendEmailV3_1.Response>(payload);
 
-      if (!error) {
-        if (!data?.id) {
-          console.error("[Resend] Email send returned neither error nor message ID.");
-          return {
-            success: false,
-            provider: "resend",
-            error: "Resend did not return a message ID.",
-          };
-        }
-
-        console.log("================================================================");
-        console.log(`[Resend] Email sent to: ${recipients.join(", ")}`);
-        console.log(`[Resend] Message ID: ${data.id}`);
-        console.log("================================================================");
-
-        return {
-          success: true,
-          messageId: data.id,
-          previewUrl: false,
-          provider: "resend",
-        };
-      }
-
-      if (requestOptions.signal?.aborted) {
-        const timeoutMessage = `Resend request timed out after ${timeoutMs}ms.`;
-        console.error("[Resend] Request timed out:", {
-          attempt,
-          from,
-          timeoutMs,
-        });
-        if (attempt < MAX_RESEND_ATTEMPTS) {
-          if (retryDelayMs > 0) {
-            await sleep(retryDelayMs * attempt);
-          }
-          continue;
-        }
+      const firstMessage = response.body?.Messages?.[0];
+      if (!firstMessage) {
+        console.error("[Mailjet] Response missing Messages[0].");
         return {
           success: false,
-          provider: "resend",
-          error: timeoutMessage,
+          provider: "mailjet",
+          error: "Mailjet did not return a message result.",
         };
       }
 
-      console.error("[Resend] Failed to send email:", {
-        attempt,
-        from,
-        name: error.name,
-        statusCode: error.statusCode,
-        message: error.message,
-      });
-
-      if (attempt < MAX_RESEND_ATTEMPTS && isTransientResendError(error)) {
-        if (retryDelayMs > 0) {
-          await sleep(retryDelayMs * attempt);
-        }
-        continue;
+      if (firstMessage.Status === "error") {
+        const firstError = firstMessage.Errors?.[0];
+        const formattedError = formatResponseLevelError(firstError);
+        console.error("[Mailjet] Message rejected:", {
+          attempt,
+          from: from.Email,
+          errorCode: firstError?.ErrorCode,
+          statusCode: firstError?.StatusCode,
+          message: firstError?.ErrorMessage,
+        });
+        return {
+          success: false,
+          provider: "mailjet",
+          error: formattedError,
+        };
       }
 
+      if (firstMessage.Status !== "success") {
+        console.error("[Mailjet] Unexpected message status:", firstMessage.Status);
+        return {
+          success: false,
+          provider: "mailjet",
+          error: `Unexpected Mailjet message status: ${String(firstMessage.Status)}`,
+        };
+      }
+
+      const deliveredRecipient =
+        firstMessage.To?.[0] ??
+        firstMessage.Cc?.[0] ??
+        firstMessage.Bcc?.[0];
+      const rawMessageId =
+        deliveredRecipient?.MessageID ?? deliveredRecipient?.MessageUUID;
+      const messageId =
+        rawMessageId !== undefined &&
+        rawMessageId !== null &&
+        String(rawMessageId).trim()
+          ? String(rawMessageId).trim()
+          : undefined;
+
+      if (!messageId) {
+        console.error("[Mailjet] Email send returned success without MessageID.");
+        return {
+          success: false,
+          provider: "mailjet",
+          error: "Mailjet did not return a message ID.",
+        };
+      }
+
+      const recipientEmails = recipients.map((r) => r.Email).join(", ");
+      console.log("================================================================");
+      console.log(`[Mailjet] Email sent to: ${recipientEmails}`);
+      console.log(`[Mailjet] Message ID: ${messageId}`);
+      console.log("================================================================");
+
       return {
-        success: false,
-        provider: "resend",
-        error: formatResendError(error),
+        success: true,
+        messageId,
+        previewUrl: false,
+        provider: "mailjet",
       };
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Failed to send email via Resend.";
-      console.error("[Resend] Exception while sending email:", {
+      const details = extractMailjetErrorDetails(error);
+      console.error("[Mailjet] Failed to send email:", {
         attempt,
-        error: message,
+        from: from.Email,
+        statusCode: details.statusCode,
+        code: details.code,
+        errorCode: details.errorCode,
+        message: details.message,
       });
 
-      if (attempt < MAX_RESEND_ATTEMPTS && isTransientThrownError(error)) {
+      if (attempt < MAX_MAILJET_ATTEMPTS && isTransientMailjetError(details)) {
         if (retryDelayMs > 0) {
           await sleep(retryDelayMs * attempt);
         }
@@ -305,16 +558,16 @@ export const sendEmailViaResend = async (
 
       return {
         success: false,
-        provider: "resend",
-        error: message,
+        provider: "mailjet",
+        error: formatMailjetError(details, timeoutMs),
       };
     }
   }
 
   return {
     success: false,
-    provider: "resend",
-    error: "Failed to send email via Resend.",
+    provider: "mailjet",
+    error: "Failed to send email via Mailjet.",
   };
 };
 
@@ -615,8 +868,8 @@ ChessCoin Security Protocol
 
 export const sendEmail = async (options: SendEmailOptions): Promise<SendMailResult> => {
   try {
-    if (isResendConfigured()) {
-      return await sendEmailViaResend(options);
+    if (isMailjetConfigured()) {
+      return await sendEmailViaMailjet(options);
     }
 
     return await sendEmailViaNodemailer(options);

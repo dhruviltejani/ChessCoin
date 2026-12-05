@@ -2,15 +2,22 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import MailjetImport from "node-mailjet";
 import {
   buildPasswordResetEmailContent,
-  getResendApiKey,
-  getResendClient,
-  isResendConfigured,
-  sendEmailViaResend,
+  getMailjetApiKey,
+  getMailjetApiSecret,
+  getMailjetClient,
+  isMailjetConfigured,
+  sendEmailViaMailjet,
   sendPasswordResetEmail,
-  type ResendEmailClient,
+  type MailjetConstructor,
+  type MailjetEmailClient,
 } from "./mailService.js";
+
+const MailjetCtor =
+  (MailjetImport as unknown as { default?: MailjetConstructor }).default ??
+  (MailjetImport as unknown as MailjetConstructor);
 
 interface CapturedRequest {
   method: string | undefined;
@@ -19,12 +26,12 @@ interface CapturedRequest {
   body: Record<string, unknown>;
 }
 
-async function withMockResendServer(
+async function withMockMailjetServer(
   handler: (
     req: CapturedRequest,
     attempt: number
-  ) => { status: number; body: unknown },
-  fn: (baseUrl: string, requests: CapturedRequest[]) => Promise<void>
+  ) => { status: number; body: unknown | string },
+  fn: (host: string, requests: CapturedRequest[]) => Promise<void>
 ): Promise<void> {
   const requests: CapturedRequest[] = [];
   const server = http.createServer((req, res) => {
@@ -32,7 +39,9 @@ async function withMockResendServer(
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
       const rawBody = Buffer.concat(chunks).toString("utf8");
-      const parsedBody = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+      const parsedBody = rawBody
+        ? (JSON.parse(rawBody) as Record<string, unknown>)
+        : {};
       const captured: CapturedRequest = {
         method: req.method,
         url: req.url,
@@ -43,36 +52,51 @@ async function withMockResendServer(
 
       const reply = handler(captured, requests.length);
       res.writeHead(reply.status, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(reply.body));
+      res.end(
+        typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body)
+      );
     });
   });
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
-  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const host = `127.0.0.1:${address.port}`;
+
+  const requestStatic = MailjetCtor.Request as unknown as { protocol: string };
+  const prevProtocol = requestStatic.protocol;
+  requestStatic.protocol = "http://";
 
   try {
-    await fn(baseUrl, requests);
+    await fn(host, requests);
   } finally {
+    requestStatic.protocol = prevProtocol;
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve()))
     );
   }
 }
 
-describe("mailService Resend integration", () => {
+describe("mailService Mailjet integration", () => {
   const savedEnv = {
-    RESEND_API_KEY: process.env.RESEND_API_KEY,
-    RESEND_BASE_URL: process.env.RESEND_BASE_URL,
-    RESEND_FROM: process.env.RESEND_FROM,
+    MAILJET_API_KEY: process.env.MAILJET_API_KEY,
+    MAILJET_API_SECRET: process.env.MAILJET_API_SECRET,
+    MJ_APIKEY_PUBLIC: process.env.MJ_APIKEY_PUBLIC,
+    MJ_APIKEY_PRIVATE: process.env.MJ_APIKEY_PRIVATE,
+    MAILJET_HOST: process.env.MAILJET_HOST,
+    MAILJET_BASE_URL: process.env.MAILJET_BASE_URL,
+    MAILJET_FROM: process.env.MAILJET_FROM,
     EMAIL_FROM: process.env.EMAIL_FROM,
     EMAIL_REPLY_TO: process.env.EMAIL_REPLY_TO,
   };
 
   beforeEach(() => {
-    delete process.env.RESEND_API_KEY;
-    delete process.env.RESEND_BASE_URL;
-    delete process.env.RESEND_FROM;
+    delete process.env.MAILJET_API_KEY;
+    delete process.env.MAILJET_API_SECRET;
+    delete process.env.MJ_APIKEY_PUBLIC;
+    delete process.env.MJ_APIKEY_PRIVATE;
+    delete process.env.MAILJET_HOST;
+    delete process.env.MAILJET_BASE_URL;
+    delete process.env.MAILJET_FROM;
     delete process.env.EMAIL_FROM;
     delete process.env.EMAIL_REPLY_TO;
   });
@@ -87,31 +111,50 @@ describe("mailService Resend integration", () => {
     }
   });
 
-  it("normalizes quoted env values and caches Resend client by key and baseUrl", () => {
-    assert.equal(isResendConfigured(), false);
-    assert.throws(() => getResendClient(), /RESEND_API_KEY is not configured/);
+  it("normalizes quoted env values, supports MJ_* fallback, and caches Mailjet client", () => {
+    assert.equal(isMailjetConfigured(), false);
+    assert.throws(() => getMailjetClient(), /MAILJET_API_KEY is not configured/);
 
-    process.env.RESEND_API_KEY = '  "re_test_alpha"  ';
-    process.env.RESEND_BASE_URL = "http://127.0.0.1:4010";
-    assert.equal(isResendConfigured(), true);
-    assert.equal(getResendApiKey(), "re_test_alpha");
+    process.env.MAILJET_API_KEY = '  "mj_pub_alpha"  ';
+    assert.equal(isMailjetConfigured(), false);
+    assert.throws(() => getMailjetClient(), /MAILJET_API_SECRET is not configured/);
 
-    const clientA = getResendClient();
-    const clientB = getResendClient();
+    process.env.MAILJET_API_SECRET = " 'mj_priv_alpha' ";
+    process.env.MAILJET_BASE_URL = "https://api.us.mailjet.com/";
+    assert.equal(isMailjetConfigured(), true);
+    assert.equal(getMailjetApiKey(), "mj_pub_alpha");
+    assert.equal(getMailjetApiSecret(), "mj_priv_alpha");
+
+    const clientA = getMailjetClient();
+    const clientB = getMailjetClient();
     assert.equal(clientA, clientB);
+    assert.equal(clientA.getConfig().host, "api.us.mailjet.com");
 
-    process.env.RESEND_API_KEY = "re_test_beta";
-    const clientC = getResendClient();
+    process.env.MAILJET_API_KEY = "mj_pub_beta";
+    const clientC = getMailjetClient();
     assert.notEqual(clientC, clientA);
+
+    delete process.env.MAILJET_API_KEY;
+    delete process.env.MAILJET_API_SECRET;
+    process.env.MJ_APIKEY_PUBLIC = "mj_env_pub";
+    process.env.MJ_APIKEY_PRIVATE = "mj_env_priv";
+    assert.equal(isMailjetConfigured(), true);
+    assert.equal(getMailjetApiKey(), "mj_env_pub");
+    assert.equal(getMailjetApiSecret(), "mj_env_priv");
   });
 
-  it("sends password reset email via the real Resend SDK without errors", async () => {
-    await withMockResendServer(
-      () => ({ status: 200, body: { id: "email_ok_001" } }),
-      async (baseUrl, requests) => {
-        process.env.RESEND_API_KEY = "re_live_mock_key";
-        process.env.RESEND_BASE_URL = baseUrl;
-        process.env.EMAIL_FROM = '"ChessCoin Security <onboarding@resend.dev>"';
+  it("sends password reset email via the real node-mailjet SDK without errors", async () => {
+    await withMockMailjetServer(
+      () => ({
+        status: 200,
+        body:
+          '{"Messages":[{"Status":"success","CustomID":"","To":[{"Email":"player@example.com","MessageUUID":"uuid-ok-001","MessageID":288230388105590448,"MessageHref":"https://api.mailjet.com/v3/REST/message/288230388105590448"}],"Cc":[],"Bcc":[]}]}',
+      }),
+      async (host, requests) => {
+        process.env.MAILJET_API_KEY = "mj_pub_live";
+        process.env.MAILJET_API_SECRET = "mj_priv_live";
+        process.env.MAILJET_HOST = host;
+        process.env.EMAIL_FROM = '"ChessCoin Security <security@chesscoin.org>"';
 
         const result = await sendPasswordResetEmail(
           "player@example.com",
@@ -120,44 +163,63 @@ describe("mailService Resend integration", () => {
         );
 
         assert.equal(result.success, true);
-        assert.equal(result.provider, "resend");
-        assert.equal(result.messageId, "email_ok_001");
+        assert.equal(result.provider, "mailjet");
+        assert.equal(result.messageId, "288230388105590448");
         assert.equal(result.previewUrl, false);
         assert.equal(requests.length, 1);
 
         const req = requests[0];
         assert.equal(req.method, "POST");
-        assert.equal(req.url, "/emails");
-        assert.equal(req.headers.authorization, "Bearer re_live_mock_key");
-        assert.ok(typeof req.headers["idempotency-key"] === "string");
-        assert.equal(req.body.from, "ChessCoin Security <onboarding@resend.dev>");
-        assert.deepEqual(req.body.to, ["player@example.com"]);
-        assert.equal(req.body.subject, "Reset Your ChessCoin Password");
-        assert.deepEqual(req.body.tags, [
-          { name: "category", value: "password_reset" },
-        ]);
-        assert.match(String(req.body.html), /Grand&lt;Master&gt; &amp; &quot;Co&quot;/);
+        assert.equal(req.url, "/v3.1/send");
+        assert.equal(
+          req.headers.authorization,
+          `Basic ${Buffer.from("mj_pub_live:mj_priv_live").toString("base64")}`
+        );
+
+        const messages = req.body.Messages as Array<Record<string, unknown>>;
+        assert.equal(messages.length, 1);
+        const msg = messages[0];
+        assert.deepEqual(msg.From, {
+          Email: "security@chesscoin.org",
+          Name: "ChessCoin Security",
+        });
+        assert.deepEqual(msg.To, [{ Email: "player@example.com" }]);
+        assert.equal(msg.Subject, "Reset Your ChessCoin Password");
+        assert.equal(msg.CustomCampaign, "password_reset");
+        assert.match(String(msg.HTMLPart), /Grand&lt;Master&gt; &amp; &quot;Co&quot;/);
         assert.match(
-          String(req.body.html),
+          String(msg.HTMLPart),
           /https:\/\/chesscoin\.test\/reset-password\?token=abc123&amp;mode=1/
         );
       }
     );
   });
 
-  it("does not retry non-transient 403 validation errors and surfaces Resend message", async () => {
-    await withMockResendServer(
+  it("does not retry non-transient 400 sender validation errors and surfaces Mailjet message", async () => {
+    await withMockMailjetServer(
       () => ({
-        status: 403,
+        status: 400,
         body: {
-          statusCode: 403,
-          name: "validation_error",
-          message: "You can only send testing emails to your own email address.",
+          Messages: [
+            {
+              Status: "error",
+              Errors: [
+                {
+                  ErrorIdentifier: "err-001",
+                  ErrorCode: "send-0006",
+                  StatusCode: 400,
+                  ErrorMessage: "Sender email address is not validated in Mailjet.",
+                  ErrorRelatedTo: ["From"],
+                },
+              ],
+            },
+          ],
         },
       }),
-      async (baseUrl, requests) => {
-        process.env.RESEND_API_KEY = "re_live_mock_key";
-        process.env.RESEND_BASE_URL = baseUrl;
+      async (host, requests) => {
+        process.env.MAILJET_API_KEY = "mj_pub_live";
+        process.env.MAILJET_API_SECRET = "mj_priv_live";
+        process.env.MAILJET_HOST = host;
 
         const result = await sendPasswordResetEmail(
           "other@example.com",
@@ -166,58 +228,154 @@ describe("mailService Resend integration", () => {
         );
 
         assert.equal(result.success, false);
-        assert.equal(result.provider, "resend");
+        assert.equal(result.provider, "mailjet");
         assert.equal(requests.length, 1);
-        assert.match(result.error || "", /testing emails/i);
+        assert.match(result.error || "", /not validated/i);
       }
     );
   });
 
-  it("retries transient 429 rate-limit errors once with the same idempotency key", async () => {
-    await withMockResendServer(
+  it("does not retry 401 authentication errors and formats clear auth failure", async () => {
+    await withMockMailjetServer(
+      () => ({
+        status: 401,
+        body: {
+          ErrorIdentifier: "err-auth-401",
+          ErrorCode: "mj-0001",
+          StatusCode: 401,
+          ErrorMessage: "API key authentication/authorization failure.",
+        },
+      }),
+      async (host, requests) => {
+        process.env.MAILJET_API_KEY = "bad_pub";
+        process.env.MAILJET_API_SECRET = "bad_priv";
+        process.env.MAILJET_HOST = host;
+
+        const result = await sendEmailViaMailjet({
+          to: "player@example.com",
+          subject: "Auth Check",
+          html: "<p>Hi</p>",
+          text: "Hi",
+        });
+
+        assert.equal(result.success, false);
+        assert.equal(result.provider, "mailjet");
+        assert.equal(requests.length, 1);
+        assert.match(result.error || "", /authentication failed \(401\)/i);
+      }
+    );
+  });
+
+  it("handles 200 OK message-level validation error status without retrying", async () => {
+    await withMockMailjetServer(
+      () => ({
+        status: 200,
+        body: {
+          Messages: [
+            {
+              Status: "error",
+              Errors: [
+                {
+                  ErrorIdentifier: "err-msg-001",
+                  ErrorCode: "send-0003",
+                  StatusCode: 400,
+                  ErrorMessage: "At least one recipient must be provided.",
+                  ErrorRelatedTo: ["To"],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+      async (host, requests) => {
+        process.env.MAILJET_API_KEY = "mj_pub_live";
+        process.env.MAILJET_API_SECRET = "mj_priv_live";
+        process.env.MAILJET_HOST = host;
+
+        const result = await sendEmailViaMailjet({
+          to: "player@example.com",
+          subject: "Subject",
+          html: "<p>Hi</p>",
+          text: "Hi",
+        });
+
+        assert.equal(result.success, false);
+        assert.equal(result.provider, "mailjet");
+        assert.equal(requests.length, 1);
+        assert.match(result.error || "", /\[send-0003\]/);
+      }
+    );
+  });
+
+  it("retries transient 429 rate-limit errors once and succeeds on retry", async () => {
+    await withMockMailjetServer(
       (_req, attempt) => {
         if (attempt === 1) {
           return {
             status: 429,
             body: {
-              statusCode: 429,
-              name: "rate_limit_exceeded",
-              message: "Too many requests",
+              ErrorIdentifier: "err-429",
+              ErrorCode: "mj-0009",
+              StatusCode: 429,
+              ErrorMessage: "Too many requests",
             },
           };
         }
         return {
           status: 200,
-          body: { id: "email_retry_002" },
+          body: {
+            Messages: [
+              {
+                Status: "success",
+                CustomID: "retry-key-1",
+                To: [
+                  {
+                    Email: "player@example.com",
+                    MessageUUID: "uuid-retry-002",
+                    MessageID: 9988776655,
+                    MessageHref: "",
+                  },
+                ],
+                Cc: [],
+                Bcc: [],
+              },
+            ],
+          },
         };
       },
-      async (baseUrl, requests) => {
-        process.env.RESEND_API_KEY = "re_live_mock_key";
-        process.env.RESEND_BASE_URL = baseUrl;
+      async (host, requests) => {
+        process.env.MAILJET_API_KEY = "mj_pub_live";
+        process.env.MAILJET_API_SECRET = "mj_priv_live";
+        process.env.MAILJET_HOST = host;
 
-        const result = await sendEmailViaResend(
+        const result = await sendEmailViaMailjet(
           {
             to: "player@example.com",
             subject: "Reset Password",
             html: "<p>Reset</p>",
             text: "Reset",
+            idempotencyKey: "retry-key-1",
+            replyTo: "ChessCoin Support <support@chesscoin.org>",
           },
           { retryDelayMs: 10 }
         );
 
         assert.equal(result.success, true);
-        assert.equal(result.messageId, "email_retry_002");
+        assert.equal(result.messageId, "9988776655");
         assert.equal(requests.length, 2);
-        assert.equal(
-          requests[0].headers["idempotency-key"],
-          requests[1].headers["idempotency-key"]
-        );
+
+        const firstMessages = requests[0].body.Messages as Array<Record<string, unknown>>;
+        assert.equal(firstMessages[0].CustomID, "retry-key-1");
+        assert.deepEqual(firstMessages[0].ReplyTo, {
+          Email: "support@chesscoin.org",
+          Name: "ChessCoin Support",
+        });
       }
     );
   });
 
   it("validates recipients, subject, body, and handles thrown client errors safely", async () => {
-    const emptyTo = await sendEmailViaResend({
+    const emptyTo = await sendEmailViaMailjet({
       to: "   ",
       subject: "Subject",
       html: "<p>Hi</p>",
@@ -226,7 +384,7 @@ describe("mailService Resend integration", () => {
     assert.equal(emptyTo.success, false);
     assert.match(emptyTo.error || "", /Recipient/i);
 
-    const emptySubject = await sendEmailViaResend({
+    const emptySubject = await sendEmailViaMailjet({
       to: "user@example.com",
       subject: "  ",
       html: "<p>Hi</p>",
@@ -235,24 +393,51 @@ describe("mailService Resend integration", () => {
     assert.equal(emptySubject.success, false);
     assert.match(emptySubject.error || "", /subject/i);
 
+    const emptyBody = await sendEmailViaMailjet({
+      to: "user@example.com",
+      subject: "Subject",
+      html: "  ",
+      text: "  ",
+    });
+    assert.equal(emptyBody.success, false);
+    assert.match(emptyBody.error || "", /body/i);
+
     let calls = 0;
-    const throwingClient: ResendEmailClient = {
-      emails: {
-        async send() {
-          calls += 1;
-          if (calls === 1) {
-            throw new Error("fetch failed: network glitch");
-          }
-          return {
-            data: { id: "email_recovered_003" },
-            error: null,
-            headers: null,
-          };
-        },
+    const throwingClient: MailjetEmailClient = {
+      post() {
+        return {
+          async request<Body>() {
+            calls += 1;
+            if (calls === 1) {
+              throw new Error("fetch failed: network glitch");
+            }
+            return {
+              body: {
+                Messages: [
+                  {
+                    Status: "success",
+                    CustomID: "",
+                    Errors: [],
+                    To: [
+                      {
+                        Email: "user@example.com",
+                        MessageUUID: "uuid-rec-003",
+                        MessageID: 1234567890,
+                        MessageHref: "",
+                      },
+                    ],
+                    Cc: [],
+                    Bcc: [],
+                  },
+                ],
+              } as unknown as Body,
+            };
+          },
+        };
       },
     };
 
-    const recovered = await sendEmailViaResend(
+    const recovered = await sendEmailViaMailjet(
       {
         to: "user@example.com",
         subject: "Subject",
@@ -262,23 +447,28 @@ describe("mailService Resend integration", () => {
       { client: throwingClient, retryDelayMs: 5 }
     );
     assert.equal(recovered.success, true);
-    assert.equal(recovered.messageId, "email_recovered_003");
+    assert.equal(recovered.messageId, "1234567890");
     assert.equal(calls, 2);
   });
 
   it("handles request timeout cleanly without throwing unhandled rejections", async () => {
     const server = http.createServer((_req, _res) => {
-      // Intentionally leave response open to trigger AbortSignal.timeout
+      // Intentionally leave response open to trigger Axios timeout
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address() as AddressInfo;
-    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const host = `127.0.0.1:${address.port}`;
+
+    const requestStatic = MailjetCtor.Request as unknown as { protocol: string };
+    const prevProtocol = requestStatic.protocol;
+    requestStatic.protocol = "http://";
 
     try {
-      process.env.RESEND_API_KEY = "re_live_mock_key";
-      process.env.RESEND_BASE_URL = baseUrl;
+      process.env.MAILJET_API_KEY = "mj_pub_live";
+      process.env.MAILJET_API_SECRET = "mj_priv_live";
+      process.env.MAILJET_HOST = host;
 
-      const result = await sendEmailViaResend(
+      const result = await sendEmailViaMailjet(
         {
           to: "player@example.com",
           subject: "Timeout Test",
@@ -289,9 +479,10 @@ describe("mailService Resend integration", () => {
       );
 
       assert.equal(result.success, false);
-      assert.equal(result.provider, "resend");
+      assert.equal(result.provider, "mailjet");
       assert.match(result.error || "", /timed out/i);
     } finally {
+      requestStatic.protocol = prevProtocol;
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))

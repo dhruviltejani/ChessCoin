@@ -569,7 +569,7 @@ export const forgotPassword = async (req: Request, res: Response): Promise<void>
       .replace(/\/+$/, "");
     const resetUrl = `${frontendBase}/reset-password?token=${rawToken}`;
 
-    // Send email via Resend HTTPS API (when configured) or Nodemailer SMTP/Ethereal
+    // Send email via Mailjet HTTPS API (when configured) or Nodemailer SMTP/Ethereal
     const mailResult = await sendPasswordResetEmail(user.email, user.display_name, resetUrl);
 
     if (!mailResult.success) {
