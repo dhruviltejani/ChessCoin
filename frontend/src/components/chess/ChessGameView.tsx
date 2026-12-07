@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { Chess, type Square } from "chess.js";
-import { Chessboard, defaultPieces } from "react-chessboard";
+import { Chessboard, defaultPieces, type Arrow } from "react-chessboard";
 import { Eye, Flag, Minimize2, RotateCcw, X } from "lucide-react";
 import EvalBar from "./EvalBar";
 import PlayerCard from "./PlayerCard";
@@ -153,12 +153,19 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
   const [historyFens, setHistoryFens] = useState<string[]>(
     () => initialReplayState?.fens ?? [new Chess().fen()]
   );
+  const cachedEvalMoves = replayGame?.analysis?.moveEvaluations ?? [];
   const hasDeepCachedAnalysis = Boolean(
     replayGame?.analysis &&
-      (replayGame.analysis.engineDepth ?? 0) >= 12 &&
-      (replayGame.analysis.moveEvaluations?.length ?? 0) > 0
+      (replayGame.analysis.engineDepth ?? 0) >= 10 &&
+      cachedEvalMoves.length > 0 &&
+      cachedEvalMoves.some((m) => Boolean(m.evalBefore?.wdl || m.evalAfter?.wdl))
   );
   const replayAnalyzedRef = useRef<boolean>(hasDeepCachedAnalysis);
+  const [analysisEngineDepth, setAnalysisEngineDepth] = useState<number | null>(() =>
+    hasDeepCachedAnalysis ? (replayGame?.analysis?.engineDepth ?? null) : null
+  );
+  const [analysisRunNonce, setAnalysisRunNonce] = useState<number>(0);
+  const forceDeepNodesRef = useRef<number | undefined>(undefined);
   const currentMoveIndexRef = useRef<number>(currentMoveIndex);
   useEffect(() => {
     currentMoveIndexRef.current = currentMoveIndex;
@@ -506,7 +513,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       const playedUci = `${mv.from}${mv.to}${promoMatch?.[1]?.toLowerCase() ?? ""}`;
 
       void stockfish
-        .evaluateMoveTransition(fenBefore, mv.fen, 13)
+        .evaluateMoveTransition(fenBefore, mv.fen)
         .then(({ evalBefore, evalAfter }) => {
           if (gameGenerationRef.current !== activeGen) return;
 
@@ -547,10 +554,15 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
             }
 
             const persistedId = savedGameIdRef.current;
-            const allAnalyzed = updated.every((m) => (m.evalAfter.depth ?? 0) >= 10);
+            const depths = updated.map((m) => m.evalAfter.depth ?? 0);
+            const allAnalyzed = depths.every((d) => d >= 10);
             if (persistedId && allAnalyzed && getAuthToken()) {
+              const avgDepth = Math.max(
+                1,
+                Math.min(99, Math.round(depths.reduce((a, b) => a + b, 0) / depths.length))
+              );
               saveGameAnalysisApi(persistedId, {
-                engineDepth: 13,
+                engineDepth: avgDepth,
                 whiteAccuracy: nextWhiteAcc,
                 blackAccuracy: nextBlackAcc,
                 moveEvaluations: updated,
@@ -767,75 +779,50 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     };
   }, [isReplayMode, selectedBot, isGameOver, isViewingCurrent, game, botColor, moveHistory, makeMove]);
 
-  // Run full-game Stockfish depth-13 analysis during replay if not deeply cached yet
+  // Run full-game Stockfish 19 NNUE analysis during replay if not deeply cached yet
   useEffect(() => {
     if (!isReplayMode || !replayGame || !isAnalysisOn || replayAnalyzedRef.current) return;
     const sourceMoves = initialReplayState?.moves;
-    if (!sourceMoves || sourceMoves.length === 0) return;
+    const sourceFens = initialReplayState?.fens;
+    if (!sourceMoves || sourceMoves.length === 0 || !sourceFens) return;
 
     let cancelled = false;
     replayAnalyzedRef.current = true;
 
     const analyzeReplay = async () => {
-      const updated = sourceMoves.map((m) => ({ ...m }));
-      let fenBefore = replayGame.initialFen || new Chess().fen();
-      setAnalysisProgress({ completed: 0, total: updated.length });
+      setAnalysisProgress({ completed: 0, total: sourceMoves.length });
+      const nodesPerPosition = forceDeepNodesRef.current;
+      const bypassCache = Boolean(nodesPerPosition);
+      forceDeepNodesRef.current = undefined;
 
-      for (let i = 0; i < updated.length; i++) {
-        if (cancelled) return;
-        const mv = updated[i];
-        const { evalBefore, evalAfter } = await stockfish.evaluateMoveTransition(
-          fenBefore,
-          mv.fen,
-          13
-        );
-        if (cancelled) return;
-
-        const isCapture = mv.san.includes("x");
-        const isCheck = mv.san.includes("+") || mv.san.includes("#");
-        const isCheckmate = mv.san.includes("#");
-        const promoMatch = mv.san.match(/=([QRBN])/i);
-        const playedUci = `${mv.from}${mv.to}${promoMatch?.[1]?.toLowerCase() ?? ""}`;
-
-        const classified = classifyMove(
-          mv.ply,
-          mv.san,
-          mv.color,
-          evalBefore,
-          evalAfter,
-          isCapture,
-          isCheck,
-          isCheckmate,
-          { fenBefore, fenAfter: mv.fen, playedUci }
-        );
-
-        updated[i] = {
-          ...mv,
-          evalBefore,
-          evalAfter,
-          classification: classified.classification,
-          accuracy: classified.accuracy,
-        };
-        fenBefore = mv.fen;
-
-        // Progressive UI update so user sees live eval/classification progress
-        setMoveHistory([...updated]);
-        setWhiteAccuracy(calculateGameAccuracy(updated, "w"));
-        setBlackAccuracy(calculateGameAccuracy(updated, "b"));
-        setAnalysisProgress({ completed: i + 1, total: updated.length });
-        if (currentMoveIndexRef.current === i) {
-          setCurrentEval(evalAfter);
-        }
-      }
+      const result = await stockfish.analyzeGameSequence({
+        initialFen: replayGame.initialFen,
+        moves: sourceMoves,
+        historyFens: sourceFens,
+        nodesPerPosition,
+        bypassCache,
+        isCancelled: () => cancelled,
+        onProgress: (progress) => {
+          if (cancelled) return;
+          setMoveHistory(progress.moves);
+          setWhiteAccuracy(progress.whiteAccuracy);
+          setBlackAccuracy(progress.blackAccuracy);
+          setAnalysisProgress({ completed: progress.completed, total: progress.total });
+          if (currentMoveIndexRef.current === progress.completed - 1) {
+            setCurrentEval(progress.currentEval);
+          }
+        },
+      });
 
       if (cancelled) return;
 
-      const nextWhiteAcc = calculateGameAccuracy(updated, "w");
-      const nextBlackAcc = calculateGameAccuracy(updated, "b");
+      const { engineDepth, whiteAccuracy: nextWhiteAcc, blackAccuracy: nextBlackAcc, moves: updated } =
+        result;
 
       setMoveHistory(updated);
       setWhiteAccuracy(nextWhiteAcc);
       setBlackAccuracy(nextBlackAcc);
+      setAnalysisEngineDepth(engineDepth);
       setAnalysisProgress(null);
       if (updated[currentMoveIndexRef.current]) {
         setCurrentEval(updated[currentMoveIndexRef.current].evalAfter);
@@ -845,7 +832,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
 
       if (getAuthToken()) {
         saveGameAnalysisApi(replayGame.id, {
-          engineDepth: 13,
+          engineDepth,
           whiteAccuracy: nextWhiteAcc,
           blackAccuracy: nextBlackAcc,
           moveEvaluations: updated,
@@ -860,7 +847,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isReplayMode, replayGame, isAnalysisOn, initialReplayState]);
+  }, [isReplayMode, replayGame, isAnalysisOn, initialReplayState, analysisRunNonce]);
 
   // Check if moving from -> to is a legal pawn promotion
   const isPromotionMove = useCallback(
@@ -1097,6 +1084,67 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     setIsReviewStarted(false);
   }, []);
 
+  const handleReanalyze = useCallback(() => {
+    if (!isReplayMode) return;
+    stockfish.clearCache();
+    forceDeepNodesRef.current = 200_000;
+    replayAnalyzedRef.current = false;
+    setAnalysisRunNonce((n) => n + 1);
+  }, [isReplayMode]);
+
+  const boardArrows = useMemo<Arrow[]>(() => {
+    if (!isReplayMode || !isReviewStarted || moveHistory.length === 0) return [];
+
+    if (currentMoveIndex < 0) {
+      const openingBest = moveHistory[0]?.evalBefore.bestMove;
+      if (openingBest && openingBest.length >= 4) {
+        return [
+          {
+            startSquare: openingBest.slice(0, 2),
+            endSquare: openingBest.slice(2, 4),
+            color: "rgba(34, 211, 238, 0.72)",
+          },
+        ];
+      }
+      return [];
+    }
+
+    const activeMove = moveHistory[currentMoveIndex];
+    if (!activeMove) return [];
+
+    const promoMatch = activeMove.san.match(/=([QRBN])/i);
+    const playedUci = `${activeMove.from}${activeMove.to}${promoMatch?.[1]?.toLowerCase() ?? ""}`;
+    const missedBest = activeMove.evalBefore.bestMove;
+    const isSuboptimal =
+      activeMove.classification === "inaccuracy" ||
+      activeMove.classification === "mistake" ||
+      activeMove.classification === "miss" ||
+      activeMove.classification === "blunder";
+
+    if (isSuboptimal && missedBest && missedBest.length >= 4 && missedBest !== playedUci) {
+      return [
+        {
+          startSquare: missedBest.slice(0, 2),
+          endSquare: missedBest.slice(2, 4),
+          color: "rgba(16, 185, 129, 0.85)",
+        },
+      ];
+    }
+
+    const nextBest = activeMove.evalAfter.bestMove;
+    if (nextBest && nextBest.length >= 4) {
+      return [
+        {
+          startSquare: nextBest.slice(0, 2),
+          endSquare: nextBest.slice(2, 4),
+          color: "rgba(34, 211, 238, 0.72)",
+        },
+      ];
+    }
+
+    return [];
+  }, [isReplayMode, isReviewStarted, moveHistory, currentMoveIndex]);
+
   // Custom square styles (highlights & legal move dots)
   const customSquareStyles = useMemo(() => {
     const styles: Record<string, React.CSSProperties> = {};
@@ -1191,6 +1239,8 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       lightSquareStyle: { backgroundColor: "#cdd9e5" },
       darkSquareStyle: { backgroundColor: "#476685" },
       squareStyles: customSquareStyles,
+      arrows: boardArrows,
+      clearArrowsOnPositionChange: false,
       animationDurationInMs: 220,
       showNotation: true,
       darkSquareNotationStyle: { color: "#cdd9e5", fontWeight: 700, fontSize: "10px" },
@@ -1210,6 +1260,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       playerColor,
       isBotThinking,
       customSquareStyles,
+      boardArrows,
     ]
   );
 
@@ -1548,6 +1599,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
             blackName={blackDisplayName}
             gameResult={gameResult}
             analysisProgress={analysisProgress}
+            engineDepth={analysisEngineDepth}
             rightColumnHeight={playLayout.rightColumnHeight}
             playbackControls={{
               canGoBack,
@@ -1562,6 +1614,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
             }}
             onStartReview={handleStartReview}
             onShowOverview={handleShowOverview}
+            onReanalyze={handleReanalyze}
             onSelectMove={handleSelectLedgerMove}
             onFlipBoard={handleFlipBoard}
             onToggleFocusMode={toggleFocusMode}

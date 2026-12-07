@@ -5,6 +5,7 @@ import {
   analyzeAndScanGame,
   indexGameIntoExplorer,
 } from "./explorerService.js";
+import { closeStockfishAnalyzer } from "./stockfishAnalysisService.js";
 
 export type BackgroundJobType = "index_opening_stats" | "post_game_analysis";
 
@@ -234,4 +235,5 @@ export async function closeJobQueue(): Promise<void> {
     await bullConnection.quit();
     bullConnection = null;
   }
+  await closeStockfishAnalyzer();
 }

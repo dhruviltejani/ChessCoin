@@ -10,7 +10,12 @@ const stockfishEvalSchema = z.object({
   cp: z.number().optional(),
   mate: z.number().optional(),
   bestMove: z.string().optional(),
+  pv: z.array(z.string()).max(12).optional(),
   depth: z.number().optional(),
+  nodes: z.number().optional(),
+  wdl: z.tuple([z.number(), z.number(), z.number()]).optional(),
+  secondBestCp: z.number().optional(),
+  secondBestMate: z.number().optional(),
 });
 
 export const evaluatedMoveSchema = z.object({
@@ -64,7 +69,7 @@ export const completeGameSchema = z.object({
   resignedBy: z.enum(["w", "b"]).optional(),
   whiteAccuracy: z.number().min(0).max(100).optional().nullable(),
   blackAccuracy: z.number().min(0).max(100).optional().nullable(),
-  engineDepth: z.number().int().min(1).max(30).optional(),
+  engineDepth: z.number().int().min(1).max(99).optional(),
   moveEvaluations: z.array(evaluatedMoveSchema).optional(),
   startedAt: z.string().datetime().optional(),
 });
@@ -81,7 +86,7 @@ export const historyQuerySchema = z.object({
 });
 
 export const saveAnalysisSchema = z.object({
-  engineDepth: z.number().int().min(1).max(30).default(8),
+  engineDepth: z.number().int().min(1).max(99).default(12),
   whiteAccuracy: z.number().min(0).max(100).nullable().optional(),
   blackAccuracy: z.number().min(0).max(100).nullable().optional(),
   moveEvaluations: z.array(evaluatedMoveSchema).min(1),
