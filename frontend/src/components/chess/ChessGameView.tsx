@@ -808,7 +808,11 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
           setWhiteAccuracy(progress.whiteAccuracy);
           setBlackAccuracy(progress.blackAccuracy);
           setAnalysisProgress({ completed: progress.completed, total: progress.total });
-          if (currentMoveIndexRef.current === progress.completed - 1) {
+          if (currentMoveIndexRef.current === -1) {
+            if (progress.moves[0]?.evalBefore) {
+              setCurrentEval(progress.moves[0].evalBefore);
+            }
+          } else if (currentMoveIndexRef.current === progress.completed - 1) {
             setCurrentEval(progress.currentEval);
           }
         },
@@ -824,7 +828,9 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       setBlackAccuracy(nextBlackAcc);
       setAnalysisEngineDepth(engineDepth);
       setAnalysisProgress(null);
-      if (updated[currentMoveIndexRef.current]) {
+      if (currentMoveIndexRef.current === -1) {
+        setCurrentEval(updated[0]?.evalBefore ?? { cp: 0 });
+      } else if (updated[currentMoveIndexRef.current]) {
         setCurrentEval(updated[currentMoveIndexRef.current].evalAfter);
       } else if (updated.length > 0) {
         setCurrentEval(updated[updated.length - 1].evalAfter);
@@ -1031,7 +1037,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
           setCurrentEval(history[clampedIdx].evalAfter);
         } else {
           setLastMove(null);
-          setCurrentEval({ cp: 0 });
+          setCurrentEval(history[0]?.evalBefore ?? { cp: 0 });
         }
       }
       setSelectedSquare(null);
@@ -1364,8 +1370,10 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
               <EvalBar
                 scoreCp={currentEval.cp}
                 mate={currentEval.mate}
+                wdl={currentEval.wdl}
                 gameResult={gameResult}
-                isGameOver={isGameOver}
+                isGameOver={isGameOver && isViewingCurrent && game.isGameOver()}
+                orientation={boardOrientation}
               />
             </div>
           )}

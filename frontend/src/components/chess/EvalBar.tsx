@@ -2,12 +2,21 @@ import React from "react";
 
 interface EvalBarProps {
   scoreCp?: number; // Centipawns (+ = White advantage, - = Black advantage)
-  mate?: number; // Moves to checkmate (+ = White mates, - = Black mates)
+  mate?: number; // Moves to checkmate (+ = White mates, - = Black mates, 0 = terminal mate)
+  wdl?: [number, number, number]; // Optional WDL per-mille [white, draw, black]
   gameResult?: string | null; // e.g. "1-0", "0-1", "1/2-1/2"
-  isGameOver?: boolean;
+  isGameOver?: boolean; // True only when viewing the actual terminal board state
+  orientation?: "white" | "black";
 }
 
-export const EvalBar: React.FC<EvalBarProps> = ({ scoreCp = 0, mate, gameResult, isGameOver = false }) => {
+export const EvalBar: React.FC<EvalBarProps> = ({
+  scoreCp = 0,
+  mate,
+  wdl,
+  gameResult,
+  isGameOver = false,
+  orientation = "white",
+}) => {
   let whitePercent = 50;
   let label = "0.0";
 
@@ -22,13 +31,21 @@ export const EvalBar: React.FC<EvalBarProps> = ({ scoreCp = 0, mate, gameResult,
       whitePercent = 50;
       label = "½-½";
     }
-  } else if (mate !== undefined && mate !== null && mate !== 0) {
-    if (mate > 0) {
-      whitePercent = 100;
-      label = `M${mate}`;
+  } else if (mate !== undefined && mate !== null) {
+    if (mate !== 0) {
+      if (mate > 0) {
+        whitePercent = 100;
+        label = `M${mate}`;
+      } else {
+        whitePercent = 0;
+        label = `-M${Math.abs(mate)}`;
+      }
+    } else if (wdl && wdl[0] !== wdl[2]) {
+      whitePercent = wdl[0] > wdl[2] ? 100 : 0;
+      label = wdl[0] > wdl[2] ? "1-0" : "0-1";
     } else {
-      whitePercent = 0;
-      label = `-M${Math.abs(mate)}`;
+      whitePercent = 50;
+      label = "#";
     }
   } else {
     // Sigmoid curve mapping centipawns to percentage: 0 cp = 50%
@@ -41,31 +58,48 @@ export const EvalBar: React.FC<EvalBarProps> = ({ scoreCp = 0, mate, gameResult,
   }
 
   const isWhiteAdvantage = whitePercent >= 50;
+  const isFlipped = orientation === "black";
 
   return (
     <div className="w-6 sm:w-7 h-full flex flex-col items-center justify-between py-1 px-0.5 rounded-lg bg-[#141b2a] border border-zinc-800/80 overflow-hidden shadow-inner relative select-none">
-      {/* Top score badge for Black advantage */}
+      {/* Top score badge */}
       <div className="z-10 text-[9px] font-bold font-mono">
-        {!isWhiteAdvantage && (
-          <span className="px-1 py-0.2 rounded bg-zinc-900/90 text-rose-300 border border-zinc-700/60 shadow-sm text-[9px]">
+        {(isFlipped ? isWhiteAdvantage : !isWhiteAdvantage) && (
+          <span
+            className={`px-1 py-0.2 rounded shadow-sm text-[9px] border ${
+              isWhiteAdvantage
+                ? "bg-cyan-950/90 text-cyan-300 border-cyan-500/40"
+                : "bg-zinc-900/90 text-rose-300 border-zinc-700/60"
+            }`}
+          >
             {label}
           </span>
         )}
       </div>
 
       {/* Vertical Eval bar track */}
-      <div className="w-full flex-1 relative flex flex-col justify-end rounded-md overflow-hidden my-0.5 bg-[#161c28]">
-        {/* Cyan advantage fill from bottom up */}
+      <div
+        className={`w-full flex-1 relative flex flex-col rounded-md overflow-hidden my-0.5 bg-[#161c28] ${
+          isFlipped ? "justify-start" : "justify-end"
+        }`}
+      >
+        {/* Cyan advantage fill for White */}
         <div
           className="w-full bg-gradient-to-t from-cyan-500 to-[#22d3ee] transition-all duration-300 ease-out shadow-[0_0_10px_rgba(6,182,212,0.3)]"
           style={{ height: `${whitePercent}%` }}
         />
       </div>
 
-      {/* Bottom score badge for White advantage */}
+      {/* Bottom score badge */}
       <div className="z-10 text-[9px] font-bold font-mono">
-        {isWhiteAdvantage && (
-          <span className="px-1 py-0.2 rounded bg-cyan-950/90 text-cyan-300 border border-cyan-500/40 shadow-sm text-[9px]">
+        {(isFlipped ? !isWhiteAdvantage : isWhiteAdvantage) && (
+          <span
+            className={`px-1 py-0.2 rounded shadow-sm text-[9px] border ${
+              isWhiteAdvantage
+                ? "bg-cyan-950/90 text-cyan-300 border-cyan-500/40"
+                : "bg-zinc-900/90 text-rose-300 border-zinc-700/60"
+            }`}
+          >
             {label}
           </span>
         )}
