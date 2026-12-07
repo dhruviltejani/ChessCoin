@@ -137,12 +137,59 @@ export function formatBestMoveSan(
 }
 
 /**
+ * Format a UCI principal variation (e.g. ["g1f3", "b8c6", "f1b5"]) into readable SAN continuation.
+ */
+export function formatPvLineSan(
+  fen: string | undefined,
+  pvUcis: string[] | undefined,
+  maxPlies = 5
+): string | null {
+  if (!fen || !pvUcis || pvUcis.length === 0) return null;
+  try {
+    const chess = new Chess(fen);
+    const parts: string[] = [];
+    const limit = Math.min(maxPlies, pvUcis.length);
+
+    for (let i = 0; i < limit; i++) {
+      const uci = pvUcis[i];
+      if (!uci || uci.length < 4) break;
+      const moveNum = chess.moveNumber();
+      const turn = chess.turn();
+      const from = uci.slice(0, 2);
+      const to = uci.slice(2, 4);
+      const promotion = uci.length > 4 ? uci[4] : undefined;
+      const mv = chess.move({ from, to, ...(promotion ? { promotion } : {}) });
+      if (!mv) break;
+
+      if (turn === "w") {
+        parts.push(`${moveNum}. ${mv.san}`);
+      } else if (i === 0) {
+        parts.push(`${moveNum}... ${mv.san}`);
+      } else {
+        parts.push(mv.san);
+      }
+    }
+
+    return parts.length > 0 ? parts.join(" ") : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Format a Stockfish evaluation into a compact human-readable string (e.g. "+1.4", "-0.3", "M3").
  */
 export function formatEvalLabel(ev: StockfishEvaluation | undefined): string {
   if (!ev) return "0.0";
-  if (ev.mate !== undefined && ev.mate !== 0) {
-    return ev.mate > 0 ? `M${ev.mate}` : `-M${Math.abs(ev.mate)}`;
+  if (ev.mate !== undefined) {
+    if (ev.mate !== 0) {
+      return ev.mate > 0 ? `M${ev.mate}` : `-M${Math.abs(ev.mate)}`;
+    }
+    if (ev.wdl) {
+      if (ev.wdl[0] > ev.wdl[2]) return "1-0";
+      if (ev.wdl[2] > ev.wdl[0]) return "0-1";
+    }
+    return "#";
   }
   const pawns = Math.round(((ev.cp ?? 0) / 100) * 10) / 10;
   if (pawns > 0) return `+${pawns.toFixed(1)}`;

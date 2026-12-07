@@ -1,47 +1,12 @@
 import { Chess, DEFAULT_POSITION, validateFen } from "chess.js";
 import { pool, query } from "../config/db.js";
 import { decodeTcnToMoves } from "../utils/chessUtils.js";
+import { analyzeGameWithStockfish } from "./stockfishAnalysisService.js";
 
 const MAX_EXPLORER_PLIES = 30; // First 15 full moves
 
 export function normalizePositionKey(fen: string): string {
   return fen.trim().split(/\s+/).slice(0, 4).join(" ");
-}
-
-function evaluateMaterialCp(fen: string): number {
-  const pieceValues: Record<string, number> = {
-    p: -100,
-    n: -320,
-    b: -330,
-    r: -500,
-    q: -900,
-    k: 0,
-    P: 100,
-    N: 320,
-    B: 330,
-    R: 500,
-    Q: 900,
-    K: 0,
-  };
-  const boardPart = fen.split(" ")[0] || "";
-  let score = 0;
-  for (const ch of boardPart) {
-    if (pieceValues[ch] !== undefined) {
-      score += pieceValues[ch];
-    }
-  }
-  return score;
-}
-
-function winChance(cp: number): number {
-  return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1);
-}
-
-function moveAccuracy(wcBefore: number, wcAfter: number, color: "w" | "b"): number {
-  const diff = color === "w" ? wcBefore - wcAfter : wcAfter - wcBefore;
-  const loss = Math.max(0, diff);
-  const acc = 103.1668 * Math.exp(-0.04354 * loss) - 3.1669;
-  return Math.min(100, Math.max(0, Math.round(acc * 10) / 10));
 }
 
 function computeTimingStats(thinkTimesMs: number[]): {
@@ -174,7 +139,7 @@ export async function indexGameIntoExplorer(
 }
 
 /**
- * Compute lightweight baseline move evaluations and anti-cheat timing signals asynchronously.
+ * Run Stockfish 19 NNUE game analysis and anti-cheat timing signals asynchronously.
  */
 export async function analyzeAndScanGame(gameId: string): Promise<void> {
   const res = await query(
@@ -192,104 +157,68 @@ export async function analyzeAndScanGame(gameId: string): Promise<void> {
   const tcn = String(row.tcn || "");
   const timestamps: number[] = Array.isArray(row.move_timestamps_ms) ? row.move_timestamps_ms : [];
 
-  // 1. Baseline evaluation curve (does not overwrite deeper Stockfish analysis if already cached)
+  // 1. Stockfish 19 NNUE evaluation (skip if NNUE analysis with WDL at depth >= 10 already exists)
   if (tcn) {
-    const decoded = decodeTcnToMoves(tcn);
-    const chess = new Chess(String(row.initial_fen || DEFAULT_POSITION));
-    const evalMoves: Array<Record<string, unknown>> = [];
-    let prevCp = evaluateMaterialCp(chess.fen());
+    const existingRes = await query(
+      `SELECT engine_depth, move_evaluations FROM game_analysis WHERE game_id = $1 LIMIT 1`,
+      [gameId]
+    );
+    const existingDepth = Number(existingRes.rows[0]?.engine_depth ?? 0);
+    const existingMoves = Array.isArray(existingRes.rows[0]?.move_evaluations)
+      ? (existingRes.rows[0].move_evaluations as Array<{
+          evalBefore?: { wdl?: unknown };
+          evalAfter?: { wdl?: unknown };
+        }>)
+      : [];
+    const hasNnueAnalysis =
+      existingDepth >= 10 &&
+      existingMoves.some((m) => Boolean(m?.evalBefore?.wdl || m?.evalAfter?.wdl));
 
-    for (let i = 0; i < decoded.length; i++) {
-      const mv = decoded[i];
-      const executed = chess.move({
-        from: mv.from,
-        to: mv.to,
-        ...(mv.promotion ? { promotion: mv.promotion } : {}),
-      });
-      if (!executed) break;
-
-      const nextCp = chess.isCheckmate()
-        ? executed.color === "w"
-          ? 1500
-          : -1500
-        : evaluateMaterialCp(executed.after);
-
-      const wcBefore = winChance(prevCp);
-      const wcAfter = winChance(nextCp);
-      const acc = moveAccuracy(wcBefore, wcAfter, executed.color);
-      const loss = executed.color === "w" ? Math.max(0, wcBefore - wcAfter) : Math.max(0, wcAfter - wcBefore);
-
-      const classification =
-        i < 8
-          ? "book"
-          : loss <= 2
-            ? "best"
-            : loss <= 6
-              ? "good"
-              : loss <= 15
-                ? "inaccuracy"
-                : loss <= 30
-                  ? "mistake"
-                  : "blunder";
-
-      evalMoves.push({
-        moveNumber: Math.floor(i / 2) + 1,
-        ply: i + 1,
-        san: executed.san,
-        from: executed.from,
-        to: executed.to,
-        color: executed.color,
-        fen: executed.after,
-        evalBefore: { cp: prevCp, depth: 1 },
-        evalAfter: { cp: nextCp, depth: 1 },
-        classification,
-        accuracy: acc,
+    if (!hasNnueAnalysis) {
+      const decoded = decodeTcnToMoves(tcn);
+      const analysis = await analyzeGameWithStockfish({
+        initialFen: String(row.initial_fen || DEFAULT_POSITION),
+        decodedMoves: decoded,
       });
 
-      prevCp = nextCp;
-    }
+      if (analysis && analysis.moveEvaluations.length > 0) {
+        await query(
+          `INSERT INTO game_analysis (
+            game_id, engine_depth, white_accuracy, black_accuracy, move_evaluations
+          ) VALUES ($1, $2, $3, $4, $5::jsonb)
+          ON CONFLICT (game_id) DO UPDATE SET
+            engine_depth = EXCLUDED.engine_depth,
+            white_accuracy = EXCLUDED.white_accuracy,
+            black_accuracy = EXCLUDED.black_accuracy,
+            move_evaluations = EXCLUDED.move_evaluations,
+            updated_at = CURRENT_TIMESTAMP`,
+          [
+            gameId,
+            analysis.engineDepth,
+            analysis.whiteAccuracy,
+            analysis.blackAccuracy,
+            JSON.stringify(analysis.moveEvaluations),
+          ]
+        );
 
-    if (evalMoves.length > 0) {
-      const whiteMoves = evalMoves.filter((m) => m.color === "w");
-      const blackMoves = evalMoves.filter((m) => m.color === "b");
-      const whiteAcc =
-        whiteMoves.length > 0
-          ? Math.round(
-              (whiteMoves.reduce((s, m) => s + Number(m.accuracy), 0) / whiteMoves.length) * 10
-            ) / 10
-          : 100;
-      const blackAcc =
-        blackMoves.length > 0
-          ? Math.round(
-              (blackMoves.reduce((s, m) => s + Number(m.accuracy), 0) / blackMoves.length) * 10
-            ) / 10
-          : 100;
+        await query(
+          `UPDATE games
+           SET white_accuracy = $2,
+               black_accuracy = $3
+           WHERE id = $1`,
+          [gameId, analysis.whiteAccuracy, analysis.blackAccuracy]
+        );
 
-      await query(
-        `INSERT INTO game_analysis (
-          game_id, engine_depth, white_accuracy, black_accuracy, move_evaluations
-        ) VALUES ($1, 1, $2, $3, $4::jsonb)
-        ON CONFLICT (game_id) DO NOTHING`,
-        [gameId, whiteAcc, blackAcc, JSON.stringify(evalMoves)]
-      );
-
-      await query(
-        `UPDATE games
-         SET white_accuracy = COALESCE(white_accuracy, $2),
-             black_accuracy = COALESCE(black_accuracy, $3)
-         WHERE id = $1`,
-        [gameId, whiteAcc, blackAcc]
-      );
-
-      await query(
-        `UPDATE player_games pg
-         SET user_accuracy = CASE
-           WHEN pg.color = 'w' THEN COALESCE(pg.user_accuracy, $2)
-           ELSE COALESCE(pg.user_accuracy, $3)
-         END
-         WHERE pg.game_id = $1`,
-        [gameId, whiteAcc, blackAcc]
-      );
+        await query(
+          `UPDATE player_games pg
+           SET user_accuracy = CASE
+             WHEN pg.color = 'w' THEN $2::numeric
+             ELSE $3::numeric
+           END
+           WHERE pg.game_id = $1`,
+          [gameId, analysis.whiteAccuracy, analysis.blackAccuracy]
+        );
+      }
     }
   }
 

@@ -59,7 +59,7 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: "2mb" }));
 
 // Run database migrations on startup (set AUTO_MIGRATE=false in production when migrating via CI/CD)
 const initDatabase = async () => {

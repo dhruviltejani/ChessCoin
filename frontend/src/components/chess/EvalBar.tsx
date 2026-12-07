@@ -22,7 +22,7 @@ export const EvalBar: React.FC<EvalBarProps> = ({ scoreCp = 0, mate, gameResult,
       whitePercent = 50;
       label = "½-½";
     }
-  } else if (mate !== undefined && mate !== null) {
+  } else if (mate !== undefined && mate !== null && mate !== 0) {
     if (mate > 0) {
       whitePercent = 100;
       label = `M${mate}`;

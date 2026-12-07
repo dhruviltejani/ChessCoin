@@ -316,7 +316,7 @@ export const CHESS_BOTS: ChessBot[] = [
     ringColor: "ring-amber-500/35",
     engine: {
       skillLevel: 20,
-      depth: 13,
+      depth: 15,
       multiPv: 1,
       fallbackDepth: 3,
       thinkTimeMs: [600, 1200],

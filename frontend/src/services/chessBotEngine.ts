@@ -138,7 +138,7 @@ class ChessBotEngine {
   private usingWasm = true;
 
   constructor() {
-    this.initWorker("/stockfish.wasm.js", true);
+    this.initWorker("/stockfish-19-lite-single.js", true);
   }
 
   private initWorker(scriptPath: string, isWasm: boolean) {
@@ -155,7 +155,7 @@ class ChessBotEngine {
       this.worker.onerror = () => {
         if (this.usingWasm) {
           this.worker?.terminate();
-          this.initWorker("/stockfish.js", false);
+          this.initWorker("/stockfish-19-asm.js", false);
         } else {
           this.fallbackEnabled = true;
         }
@@ -166,7 +166,7 @@ class ChessBotEngine {
       this.send("ucinewgame");
     } catch {
       if (isWasm) {
-        this.initWorker("/stockfish.js", false);
+        this.initWorker("/stockfish-19-asm.js", false);
       } else {
         this.fallbackEnabled = true;
       }
@@ -194,7 +194,7 @@ class ChessBotEngine {
     }
   }
 
-  private waitForReady(timeoutMs = 1500): Promise<boolean> {
+  private waitForReady(timeoutMs = 3000): Promise<boolean> {
     if (this.fallbackEnabled || !this.worker) return Promise.resolve(false);
     if (this.isReady) return Promise.resolve(true);
 
@@ -340,9 +340,12 @@ class ChessBotEngine {
 
       const candidates = new Map<number, CandidateLine>();
       let bestMoveFallback: string | null = null;
-      const maxWait = bot.tier === "master" ? 1300 : 850;
+      let settled = false;
+      const maxWait = bot.tier === "master" ? 1600 : 1000;
 
       const finish = () => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timeout);
         this.activeLineHandler = null;
         const list = Array.from(candidates.values()).sort((a, b) => a.multipv - b.multipv);
@@ -354,17 +357,25 @@ class ChessBotEngine {
 
       const timeout = setTimeout(() => {
         this.send("stop");
-        finish();
+        // Wait briefly for the final bestmove ack so it does not leak into the next search
+        setTimeout(() => {
+          if (!settled) {
+            this.isReady = false;
+            this.send("isready");
+            finish();
+          }
+        }, 180);
       }, maxWait);
 
       this.activeLineHandler = (line: string) => {
-        if (line.startsWith("info") && line.includes(" pv ")) {
-          const mpvMatch = line.match(/multipv (\d+)/);
+        if (line.startsWith("info ") && line.includes(" pv ")) {
+          const isBound = line.includes("upperbound") || line.includes("lowerbound");
+          const mpvMatch = line.match(/\bmultipv (\d+)/);
           const multipv = mpvMatch ? parseInt(mpvMatch[1], 10) : 1;
-          const pvMatch = line.match(/ pv (\w+)/);
-          if (pvMatch) {
-            const cpMatch = line.match(/score cp (-?\d+)/);
-            const mateMatch = line.match(/score mate (-?\d+)/);
+          const pvMatch = line.match(/\bpv (\S+)/);
+          if (pvMatch && (!isBound || !candidates.has(multipv))) {
+            const cpMatch = line.match(/\bscore cp (-?\d+)/);
+            const mateMatch = line.match(/\bscore mate (-?\d+)/);
             candidates.set(multipv, {
               multipv,
               uciMove: pvMatch[1],
@@ -373,7 +384,7 @@ class ChessBotEngine {
             });
           }
         } else if (line.startsWith("bestmove")) {
-          const parts = line.split(" ");
+          const parts = line.split(/\s+/);
           if (parts[1] && parts[1] !== "(none)") {
             bestMoveFallback = parts[1];
           }
@@ -381,11 +392,10 @@ class ChessBotEngine {
         }
       };
 
-      this.send("stop");
       this.send(`setoption name Skill Level value ${bot.engine.skillLevel}`);
       this.send(`setoption name MultiPV value ${bot.engine.multiPv}`);
       this.send(`position fen ${fen}`);
-      const movetime = bot.tier === "master" ? 850 : bot.tier === "advanced" ? 550 : 350;
+      const movetime = bot.tier === "master" ? 950 : bot.tier === "advanced" ? 600 : 380;
       this.send(`go depth ${bot.engine.depth} movetime ${movetime}`);
     });
   }
@@ -440,7 +450,7 @@ class ChessBotEngine {
       }
 
       // 4. Ask Stockfish WASM if ready
-      const ready = await this.waitForReady(1200);
+      const ready = await this.waitForReady(2500);
       if (ready) {
         const candidates = await this.queryStockfishCandidates(fen, bot);
         if (candidates.length > 0) {

@@ -1,5 +1,13 @@
 import React, { useMemo } from "react";
-import { ArrowLeft, ArrowUpDown, Loader2, Maximize2, Play, Sparkles } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowUpDown,
+  Loader2,
+  Maximize2,
+  Play,
+  RefreshCw,
+  Sparkles,
+} from "lucide-react";
 import type { EvaluatedMove } from "../../services/stockfishService";
 import PlayerAccuracyCard from "./PlayerAccuracyCard";
 import MoveClassificationCard from "./MoveClassificationCard";
@@ -10,6 +18,7 @@ import {
   MOVE_CLASSIFICATION_META,
   formatBestMoveSan,
   formatEvalLabel,
+  formatPvLineSan,
 } from "../../lib/moveClassification";
 
 interface GameReviewPanelProps {
@@ -23,10 +32,12 @@ interface GameReviewPanelProps {
   blackName: string;
   gameResult: string;
   analysisProgress: { completed: number; total: number } | null;
+  engineDepth?: number | null;
   rightColumnHeight: number | undefined;
   playbackControls: Omit<MovePlaybackControlsProps, "layout">;
   onStartReview: () => void;
   onShowOverview: () => void;
+  onReanalyze?: () => void;
   onSelectMove: (index: number) => void;
   onFlipBoard: () => void;
   onToggleFocusMode?: () => void;
@@ -43,10 +54,12 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
   blackName,
   gameResult,
   analysisProgress,
+  engineDepth,
   rightColumnHeight,
   playbackControls,
   onStartReview,
   onShowOverview,
+  onReanalyze,
   onSelectMove,
   onFlipBoard,
   onToggleFocusMode,
@@ -72,6 +85,11 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
     return formatBestMoveSan(historyFens[currentMoveIndex], bestUci);
   }, [activeMove, historyFens, currentMoveIndex]);
 
+  const bestLineSan = useMemo(() => {
+    if (!activeMove || !bestMoveSan) return null;
+    return formatPvLineSan(historyFens[currentMoveIndex], activeMove.evalBefore.pv, 5);
+  }, [activeMove, bestMoveSan, historyFens, currentMoveIndex]);
+
   if (!isReviewStarted) {
     return (
       <div
@@ -92,14 +110,33 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
           blackName={blackName}
           className="min-h-0"
           footer={
-            <button
-              type="button"
-              onClick={onStartReview}
-              className="w-full py-2.5 px-4 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-sm font-black tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/25 active:scale-[0.98] transition cursor-pointer"
-            >
-              <Play className="h-4 w-4 fill-zinc-950 stroke-[2.5]" />
-              <span>Start Review</span>
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={onStartReview}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-sm font-black tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/25 active:scale-[0.98] transition cursor-pointer"
+              >
+                <Play className="h-4 w-4 fill-zinc-950 stroke-[2.5]" />
+                <span>Start Review</span>
+              </button>
+
+              <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400 px-1">
+                <span>
+                  Stockfish 19 NNUE{engineDepth ? ` • d${engineDepth}` : ""}
+                </span>
+                {onReanalyze && (
+                  <button
+                    type="button"
+                    disabled={isAnalyzing}
+                    onClick={onReanalyze}
+                    className="inline-flex items-center gap-1 text-cyan-400 hover:text-cyan-300 font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${isAnalyzing ? "animate-spin" : ""}`} />
+                    <span>{isAnalyzing ? "Analyzing..." : "Deep Re-analyze"}</span>
+                  </button>
+                )}
+              </div>
+            </div>
           }
         />
       </div>
@@ -111,7 +148,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
       style={{ height: rightColumnHeight }}
       className="w-full lg:w-[290px] xl:w-[330px] shrink-0 flex flex-col gap-2.5 min-h-[300px] lg:min-h-0 animate-in fade-in duration-150"
     >
-      {/* Top Bar: Summary back button, compact accuracies, Flip & Focus */}
+      {/* Top Bar: Summary back button, compact accuracies, Re-analyze, Flip & Focus */}
       <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[#0c101a]/95 border border-zinc-800/80 shrink-0">
         <button
           type="button"
@@ -142,7 +179,19 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5">
+          {onReanalyze && (
+            <button
+              type="button"
+              disabled={isAnalyzing}
+              onClick={onReanalyze}
+              title={`Run deeper Stockfish 19 NNUE analysis${engineDepth ? ` (currently depth ${engineDepth})` : ""}`}
+              aria-label="Re-analyze Game"
+              className="p-1.5 rounded-lg text-zinc-400 hover:text-cyan-300 hover:bg-zinc-800/60 disabled:opacity-40 transition cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isAnalyzing ? "animate-spin" : ""}`} />
+            </button>
+          )}
           <button
             type="button"
             onClick={onFlipBoard}
@@ -209,6 +258,12 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
                 {activeMove.accuracy.toFixed(0)}% acc
               </span>
             </div>
+
+            {bestLineSan && (
+              <p className="text-[10px] font-mono text-emerald-300/80 truncate pt-0.5 border-t border-zinc-800/70">
+                Line: {bestLineSan}
+              </p>
+            )}
           </div>
         ) : (
           <div className="flex items-center gap-2 text-xs text-zinc-400 py-0.5">
