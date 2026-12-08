@@ -5,6 +5,7 @@ import {
   checkEmailAvailability,
   googleAuth,
   loginUser,
+  loginTournamentAdmin,
   forgotPassword,
   verifyResetToken,
   resetPassword,
@@ -21,6 +22,7 @@ router.post("/register", registerUser);
 router.post("/signup", registerUser); // Alias for signup
 router.post("/login", loginUser);
 router.post("/signin", loginUser); // Alias for login
+router.post("/admin/login", loginTournamentAdmin);
 router.post("/google", googleAuth);
 router.post("/forgot-password", forgotPassword);
 router.get("/verify-reset-token", verifyResetToken);

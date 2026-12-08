@@ -20,6 +20,13 @@ import {
 } from "lucide-react";
 import Sidebar from "../components/Sidebar/Sidebar";
 import { useCurrentPlayer } from "../hooks/useAuth";
+import {
+  fetchPublicTournaments,
+  formatInr,
+  formatTimeClassLabel,
+  registerForTournament,
+  type TournamentItem,
+} from "../lib/tournamentsApi";
 
 // --- SUB-COMPONENTS & SPARKLINE ---
 
@@ -72,16 +79,34 @@ export const Tournaments: React.FC = () => {
 
   // Modal and toast states for full interactivity
   const [notification, setNotification] = useState<string | null>(null);
+  const [dbTournaments, setDbTournaments] = useState<TournamentItem[]>([]);
   const [registeredTournaments, setRegisteredTournaments] = useState<string[]>([
     "Rapid Masters Open",
   ]);
   const [activeModal, setActiveModal] = useState<{
     type: "register" | "lobby" | "spectate" | null;
+    tournamentId?: string;
     title?: string;
     details?: string;
     fee?: string;
     matchup?: { white: string; black: string; board: number };
   }>({ type: null });
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchPublicTournaments()
+      .then((list) => {
+        if (!cancelled) {
+          setDbTournaments(list);
+        }
+      })
+      .catch(() => {
+        // Keep static showcase tournaments if API is unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Countdown timer for Featured Arena (starts at 01h 42m 18s)
   const [countdown, setCountdown] = useState({ hours: 1, minutes: 42, seconds: 18 });
@@ -110,26 +135,61 @@ export const Tournaments: React.FC = () => {
   const { player } = useCurrentPlayer(location.state);
   const { displayName, user } = player;
 
-  const handleRegister = (tourneyName: string, feeStr: string) => {
-    if (registeredTournaments.includes(tourneyName)) {
+  const handleRegister = (tourneyName: string, feeStr: string, tournamentId?: string) => {
+    const alreadyDbRegistered = tournamentId
+      ? dbTournaments.some((t) => t.id === tournamentId && t.isRegistered)
+      : false;
+    if (alreadyDbRegistered || registeredTournaments.includes(tourneyName)) {
       setNotification(`You are already registered for ${tourneyName}!`);
       return;
     }
     setActiveModal({
       type: "register",
+      tournamentId,
       title: tourneyName,
       fee: feeStr,
       details: "Official FairPlay & Escrow prize pool guaranteed.",
     });
   };
 
-  const confirmRegistration = () => {
+  const confirmRegistration = async () => {
+    if (activeModal.tournamentId) {
+      try {
+        const res = await registerForTournament(activeModal.tournamentId);
+        setDbTournaments((prev) =>
+          prev.map((item) =>
+            item.id === res.tournament.id ? res.tournament : item
+          )
+        );
+        setNotification(res.message);
+      } catch (err) {
+        setNotification(
+          err instanceof Error ? err.message : "Unable to register for tournament."
+        );
+      }
+      setActiveModal({ type: null });
+      return;
+    }
+
     if (activeModal.title) {
       setRegisteredTournaments((prev) => [...prev, activeModal.title!]);
       setNotification(`🎉 Successfully registered for ${activeModal.title}! Board seat reserved.`);
     }
     setActiveModal({ type: null });
   };
+
+  const dbLiveTournaments = dbTournaments.filter((t) => t.status === "live");
+  const dbUpcomingTournaments = dbTournaments
+    .filter((t) =>
+      activeFilter === "high-stakes"
+        ? t.status !== "live" && (t.prizePool >= 50000 || t.entryFee >= 250)
+        : t.status === "upcoming"
+    )
+    .sort((a, b) => {
+      if (sortBy === "prize") return b.prizePool - a.prizePool;
+      if (sortBy === "entry") return b.entryFee - a.entryFee;
+      return new Date(a.startsAt).valueOf() - new Date(b.startsAt).valueOf();
+    });
 
   const handleSidebarClick = (id: string) => {
     const target = id.toLowerCase();
@@ -571,6 +631,59 @@ export const Tournaments: React.FC = () => {
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {dbLiveTournaments.map((t) => (
+                      <div
+                        key={t.id}
+                        className="rounded-2xl bg-[#0c101a]/90 border border-cyan-500/25 hover:border-cyan-500/50 p-4.5 flex flex-col justify-between shadow-lg transition-all duration-200"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-red-500/15 border border-red-500/30 text-red-300">
+                              <span className="h-1.5 w-1.5 rounded-full bg-red-400 animate-pulse" />
+                              LIVE • {t.format.toUpperCase()}
+                            </span>
+                            <span className="text-xs font-bold text-amber-400">
+                              {formatInr(t.prizePool)} Pool
+                            </span>
+                          </div>
+
+                          <h3 className="text-base font-bold text-white tracking-wide mt-2.5">
+                            {t.name}
+                          </h3>
+                          <p className="text-xs text-zinc-400 mt-0.5">
+                            {t.timeControl} {formatTimeClassLabel(t.timeClass)} • {t.registeredPlayers} / {t.maxPlayers} players
+                          </p>
+                        </div>
+
+                        <div className="pt-3 mt-3 border-t border-zinc-800/60 flex items-center justify-between text-xs">
+                          <span className="text-zinc-400">
+                            Entry:{" "}
+                            <strong className="text-zinc-200">
+                              {t.entryFee === 0 ? "Free" : formatInr(t.entryFee)}
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            disabled={t.isRegistered || t.registeredPlayers >= t.maxPlayers}
+                            onClick={() =>
+                              handleRegister(
+                                t.name,
+                                t.entryFee === 0 ? "Free Entry" : formatInr(t.entryFee),
+                                t.id
+                              )
+                            }
+                            className="px-3.5 py-1.5 rounded-xl bg-cyan-500/15 border border-cyan-500/40 hover:bg-[#00bcd4] hover:text-zinc-950 text-cyan-300 text-xs font-bold transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                          >
+                            {t.isRegistered
+                              ? "Registered ✓"
+                              : t.registeredPlayers >= t.maxPlayers
+                              ? "Full"
+                              : "Join Arena"}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+
                     {/* Live Card 1: Flash Bullet Blitz #841 */}
                     <div className="rounded-2xl bg-[#0c101a]/90 border border-zinc-800/80 hover:border-zinc-700/80 p-4.5 flex flex-col justify-between shadow-lg transition-all duration-200 group">
                       <div>
@@ -764,6 +877,79 @@ export const Tournaments: React.FC = () => {
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {dbUpcomingTournaments.map((t) => {
+                      const startLabel = new Date(t.startsAt).toLocaleString(undefined, {
+                        month: "short",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      });
+                      const isFull = t.registeredPlayers >= t.maxPlayers;
+                      return (
+                        <div
+                          key={t.id}
+                          className="rounded-2xl bg-[#0c101a]/90 border border-cyan-500/20 hover:border-cyan-500/45 p-4.5 flex flex-col justify-between shadow-lg transition-all duration-200"
+                        >
+                          <div>
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 uppercase">
+                                {t.format}
+                              </span>
+                              <span className="text-xs font-bold text-amber-400">
+                                {formatInr(t.prizePool)}
+                              </span>
+                            </div>
+
+                            <h3 className="text-base font-bold text-white tracking-wide mt-2">
+                              {t.name}
+                            </h3>
+                            <p className="text-xs text-zinc-400 mt-0.5">
+                              {t.timeControl} {formatTimeClassLabel(t.timeClass)}
+                            </p>
+
+                            <div className="flex items-center justify-between text-xs text-zinc-400 py-3 my-2 border-y border-zinc-800/60">
+                              <span>
+                                Entry:{" "}
+                                <strong className="text-zinc-200 font-medium">
+                                  {t.entryFee === 0 ? "Free" : formatInr(t.entryFee)}
+                                </strong>
+                              </span>
+                              <span>
+                                {t.registeredPlayers} / {t.maxPlayers} Enrolled
+                              </span>
+                              <span className="text-cyan-400 font-semibold">{startLabel}</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between pt-1">
+                            <span className="text-xs text-zinc-400">
+                              Official ChessCoin Arena
+                            </span>
+                            <button
+                              type="button"
+                              disabled={t.isRegistered || isFull}
+                              onClick={() =>
+                                handleRegister(
+                                  t.name,
+                                  t.entryFee === 0 ? "Free Entry" : formatInr(t.entryFee),
+                                  t.id
+                                )
+                              }
+                              className="px-4 py-2 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs font-bold transition shadow-md shadow-cyan-500/15 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                            >
+                              {t.isRegistered
+                                ? "Registered ✓"
+                                : isFull
+                                ? "Full"
+                                : t.entryFee === 0
+                                ? "Register Free"
+                                : `Register (${formatInr(t.entryFee)})`}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+
                     {/* Card 1: Rapid Masters Open */}
                     <div className="rounded-2xl bg-[#0c101a]/90 border border-zinc-800/80 hover:border-zinc-700/80 p-4.5 flex flex-col justify-between shadow-lg transition-all duration-200">
                       <div>

@@ -116,8 +116,17 @@ const Signin = () => {
         loginWithSession(data.token, data.user);
       }
 
-      // Successful sign in -> Navigate to intended route or Dashboard
-      navigate(redirectTarget, {
+      const isAdmin = data.user?.role === "tournament_admin";
+      const destination = isAdmin
+        ? redirectTarget.startsWith("/admin")
+          ? redirectTarget
+          : "/admin/tournaments/manage"
+        : redirectTarget.startsWith("/admin")
+        ? "/dashboard"
+        : redirectTarget;
+
+      // Successful sign in -> Navigate to Tournament Admin panel or Player Dashboard
+      navigate(destination, {
         replace: true,
         state: {
           user: data.user,
@@ -432,6 +441,14 @@ const Signin = () => {
               className="font-semibold text-cyan-400 transition hover:text-cyan-300 hover:underline underline-offset-4"
             >
               Sign Up free
+            </Link>
+          </div>
+          <div className="mt-2 text-center text-[11px] text-zinc-500">
+            <Link
+              to="/admin/signin"
+              className="hover:text-cyan-400 transition underline-offset-4 hover:underline"
+            >
+              Tournament Admin Portal
             </Link>
           </div>
         </section>

@@ -1,0 +1,181 @@
+import { Response } from "express";
+import type { AuthenticatedRequest } from "../middleware/authMiddleware.js";
+import {
+  createTournamentSchema,
+  updateTournamentSchema,
+} from "../schemas/tournamentSchema.js";
+import {
+  createTournament,
+  deleteTournament,
+  getTournamentById,
+  listAdminTournaments,
+  listPublicTournaments,
+  registerPlayerForTournament,
+  TournamentServiceError,
+  updateTournament,
+} from "../services/tournamentService.js";
+
+function handleTournamentError(res: Response, error: unknown, fallbackMsg: string): void {
+  if (error instanceof TournamentServiceError) {
+    res.status(error.statusCode).json({
+      success: false,
+      message: error.message,
+    });
+    return;
+  }
+  console.error(fallbackMsg, error);
+  res.status(500).json({
+    success: false,
+    message: fallbackMsg,
+  });
+}
+
+export const getAdminTournaments = async (
+  _req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const tournaments = await listAdminTournaments();
+    res.status(200).json({
+      success: true,
+      tournaments,
+    });
+  } catch (error) {
+    handleTournamentError(res, error, "Failed to load tournaments");
+  }
+};
+
+export const getAdminTournament = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const tournament = await getTournamentById(String(req.params.id));
+    res.status(200).json({
+      success: true,
+      tournament,
+    });
+  } catch (error) {
+    handleTournamentError(res, error, "Failed to load tournament");
+  }
+};
+
+export const createAdminTournament = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const parseResult = createTournamentSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      res.status(400).json({
+        success: false,
+        message: parseResult.error.errors[0]?.message || "Invalid tournament configuration",
+        errors: parseResult.error.flatten().fieldErrors,
+      });
+      return;
+    }
+
+    const adminId = req.auth?.userId;
+    if (!adminId) {
+      res.status(401).json({ success: false, message: "Tournament Admin session required" });
+      return;
+    }
+
+    const tournament = await createTournament(parseResult.data, adminId);
+    res.status(201).json({
+      success: true,
+      message: `Tournament "${tournament.name}" published successfully`,
+      tournament,
+    });
+  } catch (error) {
+    handleTournamentError(res, error, "Failed to publish tournament");
+  }
+};
+
+export const updateAdminTournament = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const parseResult = updateTournamentSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      res.status(400).json({
+        success: false,
+        message: parseResult.error.errors[0]?.message || "Invalid tournament update payload",
+        errors: parseResult.error.flatten().fieldErrors,
+      });
+      return;
+    }
+
+    const tournament = await updateTournament(String(req.params.id), parseResult.data);
+    res.status(200).json({
+      success: true,
+      message: `Tournament "${tournament.name}" updated`,
+      tournament,
+    });
+  } catch (error) {
+    handleTournamentError(res, error, "Failed to update tournament");
+  }
+};
+
+export const deleteAdminTournament = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    await deleteTournament(String(req.params.id));
+    res.status(200).json({
+      success: true,
+      message: "Tournament deleted successfully",
+    });
+  } catch (error) {
+    handleTournamentError(res, error, "Failed to delete tournament");
+  }
+};
+
+export const getPublicTournaments = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const userId = req.auth?.role === "player" ? req.auth.userId : null;
+    const tournaments = await listPublicTournaments(userId);
+    res.status(200).json({
+      success: true,
+      tournaments,
+    });
+  } catch (error) {
+    handleTournamentError(res, error, "Failed to load tournaments");
+  }
+};
+
+export const enrollInTournament = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    if (!req.auth?.userId) {
+      res.status(401).json({ success: false, message: "Please sign in to register" });
+      return;
+    }
+    if (req.auth.role === "tournament_admin") {
+      res.status(403).json({
+        success: false,
+        message: "Switch to a player account to enroll in tournaments",
+      });
+      return;
+    }
+
+    const tournament = await registerPlayerForTournament(
+      String(req.params.id),
+      req.auth.userId
+    );
+    res.status(200).json({
+      success: true,
+      message: `Successfully registered for ${tournament.name}`,
+      tournament,
+    });
+  } catch (error) {
+    handleTournamentError(res, error, "Failed to register for tournament");
+  }
+};

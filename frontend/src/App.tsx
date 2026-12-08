@@ -1,10 +1,12 @@
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { GoogleOAuthProvider } from "@react-oauth/google";
 import { AuthProvider } from "./context/AuthProvider";
 import {
+  AdminPublicOnlyRoute,
   FallbackRedirect,
   ProtectedRoute,
   PublicOnlyRoute,
+  TournamentAdminRoute,
 } from "./components/auth/RouteGuards";
 import Signup from "./Pages/Signup";
 import Signin from "./Pages/Signin";
@@ -19,6 +21,9 @@ import Tournaments from "./Pages/Tournaments";
 import GameReplayPage from "./Pages/GameReplay";
 import PvpPlayPage from "./Pages/PvpPlay";
 import ExplorerPage from "./Pages/Explorer";
+import TournamentAdminSignin from "./Pages/admin/TournamentAdminSignin";
+import CreateTournament from "./Pages/admin/CreateTournament";
+import ManageTournaments from "./Pages/admin/ManageTournaments";
 
 const GOOGLE_CLIENT_ID =
   import.meta.env.VITE_GOOGLE_CLIENT_ID || "chesscoin-app.apps.googleusercontent.com";
@@ -41,6 +46,21 @@ function App() {
 
             {/* Password reset confirmation link remains accessible with a valid reset token */}
             <Route path="/reset-password" element={<ResetPassword />} />
+
+            {/* Tournament Admin login gate */}
+            <Route element={<AdminPublicOnlyRoute />}>
+              <Route path="/admin/signin" element={<TournamentAdminSignin />} />
+              <Route path="/admin/login" element={<Navigate to="/admin/signin" replace />} />
+            </Route>
+
+            {/* Protected Tournament Admin routes */}
+            <Route element={<TournamentAdminRoute />}>
+              <Route path="/admin" element={<Navigate to="/admin/tournaments/manage" replace />} />
+              <Route path="/admin/tournaments" element={<Navigate to="/admin/tournaments/manage" replace />} />
+              <Route path="/admin/tournaments/manage" element={<ManageTournaments />} />
+              <Route path="/admin/tournaments/create" element={<CreateTournament />} />
+              <Route path="/tournament-admin" element={<Navigate to="/admin/tournaments/manage" replace />} />
+            </Route>
 
             {/* Protected player routes (require verified sign-in) */}
             <Route element={<ProtectedRoute />}>
