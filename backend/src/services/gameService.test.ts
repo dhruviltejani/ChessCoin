@@ -71,6 +71,11 @@ describe("gameService persistence and history integration", () => {
     assert.equal(saved.tcn.length, 14);
     assert.deepEqual(saved.moveTimestampsMs, timestamps);
     assert.match(saved.pgn, /\[Black "IShowSpeed"\]/);
+    assert.match(saved.pgn, /\[UTCDate "\d{4}\.\d{2}\.\d{2}"\]/);
+    assert.match(saved.pgn, /\[UTCTime "\d{2}:\d{2}:\d{2}"\]/);
+    assert.match(saved.pgn, /\[StartTime "\d{2}:\d{2}:\d{2}"\]/);
+    assert.match(saved.pgn, /\[EndTime "\d{2}:\d{2}:\d{2}"\]/);
+    assert.match(saved.pgn, /1\. e4 \{\[%clk 0:09:58\]\}/);
 
     // Duplicate clientGameKey should return the exact same game ID idempotently
     const duplicate = await saveCompletedGame(testUserId, {

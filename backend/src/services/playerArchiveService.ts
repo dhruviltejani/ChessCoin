@@ -1,4 +1,5 @@
 import { query } from "../config/db.js";
+import { buildCanonicalGamePgn, type GameResult } from "../utils/chessUtils.js";
 import { getAllPlayerRatings } from "./pvpService.js";
 
 export class ArchiveServiceError extends Error {
@@ -125,6 +126,7 @@ export async function getPlayerMonthlyGames(
        g.black_rating_before,
        g.white_accuracy,
        g.black_accuracy,
+       g.started_at,
        g.ended_at
      FROM player_games pg
      JOIN games g ON g.id = pg.game_id
@@ -146,16 +148,64 @@ export async function getPlayerMonthlyGames(
     const endedDate =
       row.ended_at instanceof Date ? row.ended_at : new Date(String(row.ended_at));
 
+    const whiteRating =
+      row.white_rating_after !== null
+        ? Number(row.white_rating_after)
+        : row.white_rating_before !== null
+          ? Number(row.white_rating_before)
+          : null;
+    const blackRating =
+      row.black_rating_after !== null
+        ? Number(row.black_rating_after)
+        : row.black_rating_before !== null
+          ? Number(row.black_rating_before)
+          : null;
+    const moveTimestampsMs = Array.isArray(row.move_timestamps_ms)
+      ? (row.move_timestamps_ms as number[])
+      : [];
+    const tcn = (row.tcn as string) ?? "";
+    const mode = row.mode as string;
+    const eventName =
+      mode === "bot"
+        ? !row.white_player_id && row.black_player_id
+          ? `ChessCoin vs ${row.white_name}`
+          : !row.black_player_id && row.white_player_id
+            ? `ChessCoin vs ${row.black_name}`
+            : "ChessCoin Bot Match"
+        : undefined;
+
+    const rebuilt =
+      tcn.length > 0
+        ? buildCanonicalGamePgn({
+            mode,
+            rated: Boolean(row.rated),
+            eventName,
+            initialFen: row.initial_fen as string,
+            tcn,
+            moveTimestampsMs,
+            timeControl: row.time_control as string,
+            result: (result as GameResult) || "*",
+            termination,
+            whiteName: row.white_name as string,
+            blackName: row.black_name as string,
+            whiteRating,
+            blackRating,
+            startedAt: (row.started_at as Date | string | null) ?? endedDate,
+            endedAt: endedDate,
+          })
+        : null;
+
+    const pgn =
+      rebuilt && rebuilt.valid ? rebuilt.pgn : ((row.pgn as string | null) ?? "");
+
     return {
       uuid: row.id as string,
       url: `/games/${row.id}`,
-      pgn: (row.pgn as string | null) ?? "",
-      tcn: row.tcn as string,
+      pgn,
+      tcn,
       initial_setup: row.initial_fen as string,
       fen: (row.final_fen as string | null) ?? (row.initial_fen as string),
-      move_timestamps_ms: Array.isArray(row.move_timestamps_ms)
-        ? (row.move_timestamps_ms as number[])
-        : [],
+      move_timestamps_ms: moveTimestampsMs,
       time_control: row.time_control as string,
       time_class: row.time_class as string,
       end_time: Math.floor(endedDate.getTime() / 1000),

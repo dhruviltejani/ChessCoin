@@ -33,6 +33,7 @@ import {
   type GameDetailResponse,
 } from "../../lib/gamesApi";
 import { rebuildReplayStateFromGame } from "../../lib/tcnReplay";
+import { buildClientPgn, copyTextToClipboard, type ClientGameResult } from "../../lib/pgn";
 
 const BASE_PLAY_CLOCK_MS = 600_000;
 
@@ -85,10 +86,11 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
   const gameGenerationRef = useRef<number>(0);
 
   // Persistence & per-ply timing tracking for live games
-  const startedAtRef = useRef<string>("");
+  const startedAtRef = useRef<string>(replayGame?.startedAt ?? "");
+  const endedAtRef = useRef<string | null>(replayGame?.endedAt ?? null);
   const clientGameKeyRef = useRef<string>("");
   const lastMoveAtRef = useRef<number>(0);
-  const moveTimestampsMsRef = useRef<number[]>([]);
+  const moveTimestampsMsRef = useRef<number[]>(replayGame?.moveTimestampsMs ?? []);
   const savedClientKeysRef = useRef<Set<string>>(new Set());
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "guest" | "error">("idle");
   const [savedGameId, setSavedGameId] = useState<string | null>(replayGame?.id ?? null);
@@ -348,10 +350,11 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
         setPendingPromotion(null);
         setIsGameOver(true);
         setShowGameOverModal(true);
+        endedAtRef.current = new Date().toISOString();
         setGameResult(liveTurn === "w" ? "0-1 (Time Out)" : "1-0 (Time Out)");
         persistFinishedGameRef.current({
           moves: moveHistoryRef.current,
-          termination: "resignation",
+          termination: "timeout",
           resignedBy: liveTurn,
         });
       }
@@ -365,6 +368,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     (nextBot: ChessBot | null, nextPlayerColor: "w" | "b") => {
       gameGenerationRef.current += 1;
       startedAtRef.current = new Date().toISOString();
+      endedAtRef.current = null;
       clientGameKeyRef.current =
         typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
           ? crypto.randomUUID()
@@ -432,6 +436,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     setConfirmResign(false);
     setIsGameOver(true);
     setShowGameOverModal(true);
+    endedAtRef.current = new Date().toISOString();
 
     if (selectedBot) {
       if (playerColor === "w") {
@@ -666,10 +671,18 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
           accuracy: initialClassification.accuracy,
         };
 
-        const now = Date.now();
-        moveTimestampsMsRef.current.push(Math.max(0, now - lastMoveAtRef.current));
-        lastMoveAtRef.current = now;
-        lastTickPerfRef.current = performance.now();
+        const perfNow = performance.now();
+        if (moveHistory.length === 0) {
+          startedAtRef.current = new Date().toISOString();
+        } else {
+          const subTickDelta = Math.max(0, perfNow - lastTickPerfRef.current);
+          const updatedClock = Math.max(0, clocksRef.current[color] - subTickDelta);
+          clocksRef.current = { ...clocksRef.current, [color]: updatedClock };
+          setClocks(clocksRef.current);
+        }
+        lastTickPerfRef.current = perfNow;
+        lastMoveAtRef.current = Date.now();
+        moveTimestampsMsRef.current.push(Math.max(0, Math.round(clocksRef.current[color])));
 
         const updatedHistory = [...moveHistory, newEvaluatedMove];
         const moveIdx = updatedHistory.length - 1;
@@ -683,6 +696,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
         if (isCheckmate) {
           setIsGameOver(true);
           setShowGameOverModal(true);
+          endedAtRef.current = new Date().toISOString();
           setGameResult(color === "w" ? "1-0 (Checkmate)" : "0-1 (Checkmate)");
           persistFinishedGame({
             moves: updatedHistory,
@@ -691,6 +705,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
         } else if (isDraw) {
           setIsGameOver(true);
           setShowGameOverModal(true);
+          endedAtRef.current = new Date().toISOString();
           const drawTermination: CompleteGamePayload["termination"] = isThreefoldRepetition
             ? "threefold_repetition"
             : newGame.isStalemate()
@@ -1343,6 +1358,61 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       : selectedBot.name
     : "Black";
 
+  const handleCopyCurrentPgn = useCallback(async () => {
+    if (isReplayMode && replayGame?.pgn && replayGame.pgn.trim()) {
+      await copyTextToClipboard(replayGame.pgn);
+      return true;
+    }
+
+    const resultMatch = gameResult.match(/^(1-0|0-1|1\/2-1\/2)\s*(?:\((.+)\))?$/);
+    const derivedResult: ClientGameResult =
+      (replayGame?.result as ClientGameResult | undefined) ||
+      ((resultMatch?.[1] as ClientGameResult | undefined) ?? "*");
+    const derivedTermination = replayGame?.termination ?? resultMatch?.[2] ?? null;
+
+    const pgn = buildClientPgn({
+      initialFen: replayGame?.initialFen,
+      moves: moveHistory,
+      moveTimestampsMs: moveTimestampsMsRef.current,
+      mode: selectedBot ? "bot" : "local",
+      eventName: selectedBot ? `ChessCoin vs ${selectedBot.name}` : "ChessCoin Local Match",
+      timeControl: replayGame?.timeControl || "600+0",
+      whiteName: whiteDisplayName,
+      blackName: blackDisplayName,
+      whiteRating: isReplayMode
+        ? replayGame?.white.rating
+        : selectedBot
+          ? playerColor === "w"
+            ? playerRapidRating
+            : selectedBot.rating
+          : null,
+      blackRating: isReplayMode
+        ? replayGame?.black.rating
+        : selectedBot
+          ? playerColor === "b"
+            ? playerRapidRating
+            : selectedBot.rating
+          : null,
+      result: derivedResult,
+      termination: derivedTermination,
+      startedAt: startedAtRef.current || null,
+      endedAt: endedAtRef.current,
+    });
+
+    await copyTextToClipboard(pgn);
+    return true;
+  }, [
+    isReplayMode,
+    replayGame,
+    gameResult,
+    moveHistory,
+    selectedBot,
+    whiteDisplayName,
+    blackDisplayName,
+    playerColor,
+    playerRapidRating,
+  ]);
+
   return (
     <div
       ref={viewContainerRef}
@@ -1539,6 +1609,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
             currentMoveIndex={currentMoveIndex}
             onSelectMove={handleSelectLedgerMove}
             result={gameResult === "In Progress" ? "*" : gameResult}
+            onCopyPgn={handleCopyCurrentPgn}
             playbackControls={{
               canGoBack,
               canGoForward,
@@ -1626,6 +1697,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
             onSelectMove={handleSelectLedgerMove}
             onFlipBoard={handleFlipBoard}
             onToggleFocusMode={toggleFocusMode}
+            onCopyPgn={handleCopyCurrentPgn}
           />
         )
       )}

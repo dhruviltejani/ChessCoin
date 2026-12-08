@@ -6,8 +6,8 @@ import {
   type TimeClass,
 } from "../schemas/pvpSchema.js";
 import {
+  buildCanonicalGamePgn,
   encodeMovesToTcn,
-  replayAndVerifyGame,
   type GameResult,
   type GameTermination,
 } from "../utils/chessUtils.js";
@@ -897,23 +897,21 @@ async function finalizePvpGame(
       await upsertRating(state.blackUserId, bCalc, blackScore, bGames);
     }
 
-    const replay = replayAndVerifyGame({
+    const replay = buildCanonicalGamePgn({
+      mode: "pvp",
+      rated: state.rated,
       initialFen: state.initialFen,
       tcn: state.tcn,
       moveTimestampsMs: state.moveTimestampsMs,
-      resultOverride: outcome.result,
-      terminationOverride: outcome.termination,
-      headers: {
-        Event: state.rated ? "ChessCoin Rated PvP" : "ChessCoin Casual PvP",
-        Site: "ChessCoin",
-        Date: `${endedAt.getUTCFullYear()}.${String(endedAt.getUTCMonth() + 1).padStart(2, "0")}.${String(endedAt.getUTCDate()).padStart(2, "0")}`,
-        White: state.whiteName,
-        Black: state.blackName,
-        WhiteElo: String(state.whiteRating),
-        BlackElo: String(state.blackRating),
-        TimeControl: state.timeControl,
-        Termination: outcome.termination,
-      },
+      timeControl: state.timeControl,
+      result: outcome.result,
+      termination: outcome.termination,
+      whiteName: state.whiteName,
+      blackName: state.blackName,
+      whiteRating: state.whiteRating,
+      blackRating: state.blackRating,
+      startedAt: state.startedAtIso,
+      endedAt,
     });
 
     const pgn = replay.valid ? replay.pgn : "";

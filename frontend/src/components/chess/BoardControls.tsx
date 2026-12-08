@@ -2,8 +2,8 @@ import React, { useState } from "react";
 import {
   ArrowUpDown,
   Bot,
+  Copy,
   Cpu,
-  Download,
   Flag,
   Maximize2,
   Minimize2,
@@ -184,11 +184,11 @@ export const BoardControls: React.FC<BoardControlsProps> = ({
         <button
           type="button"
           onClick={onExportPgn}
-          title="Export PGN"
-          aria-label="Export PGN"
+          title="Copy PGN"
+          aria-label="Copy PGN"
           className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800/60 transition cursor-pointer"
         >
-          <Download className="h-3.5 w-3.5" />
+          <Copy className="h-3.5 w-3.5" />
         </button>
 
         <button

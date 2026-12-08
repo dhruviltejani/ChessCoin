@@ -136,12 +136,9 @@ export const downloadHistoryPgn = async (
     }
 
     const pgnText = await exportUserHistoryPgn(userId, parsed.data);
-    const filename = parsed.data.month
-      ? `chesscoin_games_${parsed.data.month}.pgn`
-      : "chesscoin_games.pgn";
 
-    res.setHeader("Content-Type", "application/x-chess-pgn; charset=utf-8");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Content-Disposition", "inline");
     res.status(200).send(pgnText);
   } catch (error) {
     handleControllerError(res, error, "Failed to export PGN history");
@@ -171,8 +168,8 @@ export const downloadGamePgn = async (
   try {
     const gameId = String(req.params.id || "");
     const pgnText = await getGamePgn(gameId, req.auth?.userId);
-    res.setHeader("Content-Type", "application/x-chess-pgn; charset=utf-8");
-    res.setHeader("Content-Disposition", `attachment; filename="chesscoin_${gameId}.pgn"`);
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Content-Disposition", "inline");
     res.status(200).send(pgnText);
   } catch (error) {
     handleControllerError(res, error, "Failed to export game PGN");

@@ -41,6 +41,7 @@ interface GameReviewPanelProps {
   onSelectMove: (index: number) => void;
   onFlipBoard: () => void;
   onToggleFocusMode?: () => void;
+  onCopyPgn?: () => Promise<boolean | void> | boolean | void;
 }
 
 export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
@@ -63,6 +64,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
   onSelectMove,
   onFlipBoard,
   onToggleFocusMode,
+  onCopyPgn,
 }) => {
   const isAnalyzing = Boolean(
     analysisProgress && analysisProgress.completed < analysisProgress.total
@@ -285,6 +287,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
         onSelectMove={onSelectMove}
         result={gameResult === "In Progress" ? "1-0" : gameResult}
         playbackControls={playbackControls}
+        onCopyPgn={onCopyPgn}
       />
     </div>
   );
