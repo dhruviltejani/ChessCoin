@@ -2,6 +2,48 @@ import { Chess, DEFAULT_POSITION } from "chess.js";
 
 export type ClientGameResult = "1-0" | "0-1" | "1/2-1/2" | "*";
 
+const TERMINATION_LABELS: Record<string, string> = {
+  checkmate: "Checkmate",
+  resignation: "Resignation",
+  time_forfeit: "Time Out",
+  timeout: "Time Out",
+  "time out": "Time Out",
+  stalemate: "Stalemate",
+  threefold_repetition: "Threefold Repetition",
+  "draw by repetition": "Threefold Repetition",
+  repetition: "Threefold Repetition",
+  insufficient_material: "Insufficient Material",
+  "insufficient material": "Insufficient Material",
+  fifty_move_rule: "50-Move Rule",
+  "50-move rule": "50-Move Rule",
+  agreement: "Agreement",
+  draw: "Agreement",
+  abandoned: "Abandonment",
+};
+
+/**
+ * Format a game termination string into a human-readable UI label.
+ */
+export function formatTerminationReason(raw?: string | null): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const normalized = trimmed.toLowerCase();
+  if (TERMINATION_LABELS[normalized]) {
+    return TERMINATION_LABELS[normalized];
+  }
+  if (normalized.endsWith("resigned")) {
+    return "Resignation";
+  }
+  if (normalized.includes("_")) {
+    return normalized
+      .split("_")
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(" ");
+  }
+  return trimmed;
+}
+
 /**
  * Copy text to the user's clipboard using navigator.clipboard with an execCommand fallback.
  */

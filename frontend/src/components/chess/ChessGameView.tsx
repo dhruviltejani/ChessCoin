@@ -1214,14 +1214,14 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     viewContainerRef,
     `${isReplayMode}-${isReviewStarted}-${isFocusMode}`,
     {
-      extraHorizontalOverhead: showEvalBar ? 36 : 0,
+      extraHorizontalOverhead: showEvalBar ? 44 : 0,
       hideRightPanel: isReplayMode && isFocusMode,
     }
   );
 
   const effectiveBoardSize = playLayout.boardSize;
   const totalBoardColumnWidth = showEvalBar
-    ? effectiveBoardSize + 54
+    ? effectiveBoardSize + 62
     : effectiveBoardSize + 18;
 
   // Memoized options passed to react-chessboard

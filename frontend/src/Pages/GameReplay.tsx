@@ -9,7 +9,7 @@ import {
   fetchGameDetail,
   type GameDetailResponse,
 } from "../lib/gamesApi";
-import { copyTextToClipboard } from "../lib/pgn";
+import { copyTextToClipboard, formatTerminationReason } from "../lib/pgn";
 
 export const GameReplayPage = () => {
   const { id } = useParams<{ id: string }>();
@@ -147,12 +147,17 @@ export const GameReplayPage = () => {
               <span>Back</span>
             </button>
             {gameDetail && (
-              <div className="truncate text-xs sm:text-sm font-semibold text-zinc-200">
-                <span>{gameDetail.white.name}</span>
-                <span className="text-zinc-500 mx-1.5">vs</span>
-                <span>{gameDetail.black.name}</span>
-                <span className="ml-2 px-2 py-0.5 rounded-md text-[10px] font-bold bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
-                  {gameDetail.result} • {gameDetail.termination}
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="truncate text-xs sm:text-sm font-semibold text-zinc-200 min-w-0">
+                  {gameDetail.white.name}
+                  <span className="text-zinc-500 mx-1.5">vs</span>
+                  {gameDetail.black.name}
+                </span>
+                <span className="inline-flex items-center shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full text-[11px] font-bold leading-none bg-cyan-500/20 border border-cyan-400/50 text-cyan-200">
+                  {gameDetail.result}
+                  {gameDetail.termination
+                    ? ` • ${formatTerminationReason(gameDetail.termination)}`
+                    : ""}
                 </span>
               </div>
             )}

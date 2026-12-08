@@ -59,21 +59,18 @@ export const EvalBar: React.FC<EvalBarProps> = ({
 
   const isWhiteAdvantage = whitePercent >= 50;
   const isFlipped = orientation === "black";
+  const badgeClass = `inline-flex items-center justify-center whitespace-nowrap leading-none tracking-tight px-1 py-0.5 rounded shadow-sm text-[9px] font-bold font-mono border ${
+    isWhiteAdvantage
+      ? "bg-cyan-950/90 text-cyan-300 border-cyan-500/40"
+      : "bg-zinc-900/90 text-rose-300 border-zinc-700/60"
+  }`;
 
   return (
-    <div className="w-6 sm:w-7 h-full flex flex-col items-center justify-between py-1 px-0.5 rounded-lg bg-[#141b2a] border border-zinc-800/80 overflow-hidden shadow-inner relative select-none">
+    <div className="w-8 sm:w-9 h-full flex flex-col items-center justify-between py-1 px-0.5 rounded-lg bg-[#141b2a] border border-zinc-800/80 overflow-hidden shadow-inner relative select-none">
       {/* Top score badge */}
-      <div className="z-10 text-[9px] font-bold font-mono">
+      <div className="z-10 flex items-center justify-center w-full min-h-[16px]">
         {(isFlipped ? isWhiteAdvantage : !isWhiteAdvantage) && (
-          <span
-            className={`px-1 py-0.2 rounded shadow-sm text-[9px] border ${
-              isWhiteAdvantage
-                ? "bg-cyan-950/90 text-cyan-300 border-cyan-500/40"
-                : "bg-zinc-900/90 text-rose-300 border-zinc-700/60"
-            }`}
-          >
-            {label}
-          </span>
+          <span className={badgeClass}>{label}</span>
         )}
       </div>
 
@@ -91,17 +88,9 @@ export const EvalBar: React.FC<EvalBarProps> = ({
       </div>
 
       {/* Bottom score badge */}
-      <div className="z-10 text-[9px] font-bold font-mono">
+      <div className="z-10 flex items-center justify-center w-full min-h-[16px]">
         {(isFlipped ? !isWhiteAdvantage : isWhiteAdvantage) && (
-          <span
-            className={`px-1 py-0.2 rounded shadow-sm text-[9px] border ${
-              isWhiteAdvantage
-                ? "bg-cyan-950/90 text-cyan-300 border-cyan-500/40"
-                : "bg-zinc-900/90 text-rose-300 border-zinc-700/60"
-            }`}
-          >
-            {label}
-          </span>
+          <span className={badgeClass}>{label}</span>
         )}
       </div>
     </div>

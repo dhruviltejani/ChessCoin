@@ -68,6 +68,9 @@ export const NotationLedger: React.FC<NotationLedgerProps> = ({
     });
   }
 
+  const shortResult =
+    showResultInHeader && moves.length > 0 && result ? result.trim().split(/\s+/)[0] : "";
+
   // Auto-scroll to active move (or top when viewing the starting position)
   useEffect(() => {
     if (!scrollRef.current) return;
@@ -95,9 +98,9 @@ export const NotationLedger: React.FC<NotationLedgerProps> = ({
             {title}
           </h2>
         </div>
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] font-semibold text-zinc-400 font-mono">
-            {fullMoves.length} Moves{showResultInHeader && moves.length > 0 && result ? ` (${result})` : ""}
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-[11px] font-semibold text-zinc-400 font-mono whitespace-nowrap">
+            {fullMoves.length} Moves{shortResult ? ` (${shortResult})` : ""}
           </span>
           {onCopyPgn && moves.length > 0 && (
             <button
