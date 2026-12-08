@@ -1,4 +1,5 @@
 import { apiFetch } from "./api";
+import { copyTextToClipboard } from "./pgn";
 import type { EvaluatedMove } from "../services/stockfishService";
 
 export type TimeClass = "bullet" | "blitz" | "rapid" | "classical";
@@ -17,6 +18,7 @@ export interface CompleteGamePayload {
   termination?:
     | "checkmate"
     | "resignation"
+    | "timeout"
     | "stalemate"
     | "threefold_repetition"
     | "insufficient_material"
@@ -221,21 +223,11 @@ export async function saveGameAnalysisApi(
   return data.game as GameDetailResponse;
 }
 
-function triggerTextDownload(content: string, filename: string): void {
-  const blob = new Blob([content], { type: "application/x-chess-pgn;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
-export async function downloadHistoryPgn(params?: {
+export async function fetchHistoryPgn(params?: {
   month?: string;
   timeClass?: TimeClass | "";
   outcome?: GameOutcome | "";
-}): Promise<boolean> {
+}): Promise<string> {
   const query = new URLSearchParams();
   if (params?.month) query.set("month", params.month);
   if (params?.timeClass) query.set("timeClass", params.timeClass);
@@ -246,22 +238,35 @@ export async function downloadHistoryPgn(params?: {
   if (!res.ok) {
     throw new Error("Failed to export PGN archive");
   }
-  const pgn = await res.text();
+  return res.text();
+}
+
+export async function copyHistoryPgn(params?: {
+  month?: string;
+  timeClass?: TimeClass | "";
+  outcome?: GameOutcome | "";
+}): Promise<boolean> {
+  const pgn = await fetchHistoryPgn(params);
   if (!pgn.trim()) {
     return false;
   }
-  const filename = params?.month
-    ? `chesscoin_games_${params.month}.pgn`
-    : `chesscoin_games_${Date.now()}.pgn`;
-  triggerTextDownload(pgn, filename);
+  await copyTextToClipboard(pgn);
   return true;
 }
 
-export async function downloadGamePgn(gameId: string): Promise<void> {
+export async function fetchGamePgn(gameId: string): Promise<string> {
   const res = await apiFetch(`/api/v1/games/${encodeURIComponent(gameId)}/pgn`);
   if (!res.ok) {
-    throw new Error("Failed to export game PGN");
+    throw new Error("Failed to load game PGN");
   }
-  const pgn = await res.text();
-  triggerTextDownload(pgn, `chesscoin_${gameId}.pgn`);
+  return res.text();
+}
+
+export async function copyGamePgn(gameId: string): Promise<string> {
+  const pgn = await fetchGamePgn(gameId);
+  if (!pgn.trim()) {
+    throw new Error("Game PGN is empty");
+  }
+  await copyTextToClipboard(pgn);
+  return pgn;
 }

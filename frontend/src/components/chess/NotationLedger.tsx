@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from "react";
-import { FileSpreadsheet } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Check, Copy, FileSpreadsheet } from "lucide-react";
 import MovePlaybackControls, { type MovePlaybackControlsProps } from "./MovePlaybackControls";
 import ClassificationBadgeIcon from "./ClassificationBadgeIcon";
 import type { EvaluatedMove, MoveClassificationType } from "../../services/stockfishService";
@@ -15,6 +15,7 @@ interface NotationLedgerProps {
   emptyMessage?: string;
   className?: string;
   playbackControls?: Omit<MovePlaybackControlsProps, "layout">;
+  onCopyPgn?: () => Promise<boolean | void> | boolean | void;
 }
 
 // Render small badge icon for move classification
@@ -35,8 +36,23 @@ export const NotationLedger: React.FC<NotationLedgerProps> = ({
   emptyMessage = "Make a move to start ledger",
   className = "max-h-[220px]",
   playbackControls,
+  onCopyPgn,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [pgnCopied, setPgnCopied] = useState(false);
+
+  const handleCopyClick = async () => {
+    if (!onCopyPgn) return;
+    try {
+      const outcome = await onCopyPgn();
+      if (outcome !== false) {
+        setPgnCopied(true);
+        setTimeout(() => setPgnCopied(false), 2000);
+      }
+    } catch {
+      // Ignore clipboard rejection in header badge
+    }
+  };
 
   // Group plies into full move turns (White + Black)
   const fullMoves: { moveNumber: number; white?: EvaluatedMove; black?: EvaluatedMove; whiteIdx?: number; blackIdx?: number }[] = [];
@@ -51,6 +67,9 @@ export const NotationLedger: React.FC<NotationLedgerProps> = ({
       blackIdx: i + 1 < moves.length ? i + 1 : undefined,
     });
   }
+
+  const shortResult =
+    showResultInHeader && moves.length > 0 && result ? result.trim().split(/\s+/)[0] : "";
 
   // Auto-scroll to active move (or top when viewing the starting position)
   useEffect(() => {
@@ -79,9 +98,36 @@ export const NotationLedger: React.FC<NotationLedgerProps> = ({
             {title}
           </h2>
         </div>
-        <span className="text-[11px] font-semibold text-zinc-400 font-mono">
-          {fullMoves.length} Moves{showResultInHeader && moves.length > 0 && result ? ` (${result})` : ""}
-        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-[11px] font-semibold text-zinc-400 font-mono whitespace-nowrap">
+            {fullMoves.length} Moves{shortResult ? ` (${shortResult})` : ""}
+          </span>
+          {onCopyPgn && moves.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleCopyClick()}
+              title="Copy PGN to clipboard"
+              aria-label="Copy PGN"
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold transition cursor-pointer ${
+                pgnCopied
+                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                  : "border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:text-white hover:border-cyan-500/40"
+              }`}
+            >
+              {pgnCopied ? (
+                <>
+                  <Check className="h-3 w-3 text-emerald-400" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3 text-cyan-400" />
+                  <span>PGN</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Move History Table */}

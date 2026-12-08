@@ -6,8 +6,9 @@ import {
   Award,
   BarChart2,
   Bot,
+  Check,
   Clock,
-  Download,
+  Copy,
   Eye,
   Flame,
   Hourglass,
@@ -25,7 +26,7 @@ import BotAvatar from "../components/chess/BotAvatar";
 import { CHESS_BOTS } from "../data/chessBots";
 import { useCurrentPlayer } from "../hooks/useAuth";
 import {
-  downloadHistoryPgn,
+  copyHistoryPgn,
   fetchDashboardStats,
   fetchGameHistory,
   type DashboardStatsResponse,
@@ -300,6 +301,7 @@ export const Dashboard = () => {
   const [loadedFilterKey, setLoadedFilterKey] = useState<string | null>(null);
   const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
   const [isExportingPgn, setIsExportingPgn] = useState<boolean>(false);
+  const [pgnCopied, setPgnCopied] = useState<boolean>(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [dashboardStats, setDashboardStats] = useState<DashboardStatsResponse | null>(null);
@@ -394,16 +396,23 @@ export const Dashboard = () => {
     }
   };
 
-  const handleExportHistoryPgn = async () => {
+  const handleCopyHistoryPgn = async () => {
     if (!isAuthenticated || isExportingPgn) return;
     setIsExportingPgn(true);
+    setHistoryError(null);
     try {
-      await downloadHistoryPgn({
+      const copied = await copyHistoryPgn({
         month: selectedMonth || undefined,
         timeClass: selectedTimeClass || undefined,
       });
+      if (copied) {
+        setPgnCopied(true);
+        setTimeout(() => setPgnCopied(false), 2000);
+      } else {
+        setHistoryError("No games available to copy for the selected filters");
+      }
     } catch (err) {
-      setHistoryError(err instanceof Error ? err.message : "Failed to export PGN");
+      setHistoryError(err instanceof Error ? err.message : "Failed to copy PGN");
     } finally {
       setIsExportingPgn(false);
     }
@@ -897,16 +906,22 @@ export const Dashboard = () => {
 
                       <button
                         type="button"
-                        onClick={() => void handleExportHistoryPgn()}
+                        onClick={() => void handleCopyHistoryPgn()}
                         disabled={!isAuthenticated || historyItems.length === 0 || isExportingPgn}
-                        className="flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white disabled:opacity-40 cursor-pointer transition px-2 py-1 rounded-xl border border-zinc-800/80 bg-[#0c101a]"
+                        className={`flex items-center gap-1.5 text-xs disabled:opacity-40 cursor-pointer transition px-2.5 py-1 rounded-xl border ${
+                          pgnCopied
+                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                            : "text-zinc-400 hover:text-white border-zinc-800/80 bg-[#0c101a]"
+                        }`}
                       >
                         {isExportingPgn ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : pgnCopied ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
                         ) : (
-                          <Download className="h-3.5 w-3.5" />
+                          <Copy className="h-3.5 w-3.5" />
                         )}
-                        <span>Export PGN</span>
+                        <span>{pgnCopied ? "Copied PGN" : "Copy PGN"}</span>
                       </button>
                     </div>
                   </div>

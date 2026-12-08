@@ -1,6 +1,6 @@
 import { Chess, DEFAULT_POSITION, validateFen } from "chess.js";
 import { pool, query } from "../config/db.js";
-import { decodeTcnToMoves } from "../utils/chessUtils.js";
+import { decodeTcnToMoves, toThinkTimeTimestampsMs } from "../utils/chessUtils.js";
 import { analyzeGameWithStockfish } from "./stockfishAnalysisService.js";
 
 const MAX_EXPLORER_PLIES = 30; // First 15 full moves
@@ -143,7 +143,7 @@ export async function indexGameIntoExplorer(
  */
 export async function analyzeAndScanGame(gameId: string): Promise<void> {
   const res = await query(
-    `SELECT id, status, mode, initial_fen, tcn, move_timestamps_ms, base_time_ms, increment_ms
+    `SELECT id, status, mode, time_control, initial_fen, tcn, move_timestamps_ms, base_time_ms, increment_ms
      FROM games
      WHERE id = $1
      LIMIT 1`,
@@ -223,33 +223,12 @@ export async function analyzeAndScanGame(gameId: string): Promise<void> {
   }
 
   // 2. Timing variance anti-cheat signals
-  const whiteThinkMs: number[] = [];
-  const blackThinkMs: number[] = [];
-
-  if (row.mode === "pvp") {
-    const baseMs = Number(row.base_time_ms ?? 600_000);
-    const incMs = Number(row.increment_ms ?? 0);
-    let prevW = baseMs;
-    let prevB = baseMs;
-
-    for (let i = 0; i < timestamps.length; i++) {
-      const rem = timestamps[i];
-      if (i % 2 === 0) {
-        const spent = Math.max(0, prevW + (i > 0 ? incMs : 0) - rem);
-        whiteThinkMs.push(spent);
-        prevW = rem;
-      } else {
-        const spent = Math.max(0, prevB + incMs - rem);
-        blackThinkMs.push(spent);
-        prevB = rem;
-      }
-    }
-  } else {
-    for (let i = 0; i < timestamps.length; i++) {
-      if (i % 2 === 0) whiteThinkMs.push(timestamps[i]);
-      else blackThinkMs.push(timestamps[i]);
-    }
-  }
+  const fallbackTc = `${Math.max(1, Math.round(Number(row.base_time_ms ?? 600_000) / 1000))}+${Math.max(0, Math.round(Number(row.increment_ms ?? 0) / 1000))}`;
+  const { whiteThinkMs, blackThinkMs } = toThinkTimeTimestampsMs(
+    timestamps,
+    (row.time_control as string | null) || fallbackTc,
+    String(row.mode || "")
+  );
 
   const whiteTiming = computeTimingStats(whiteThinkMs);
   const blackTiming = computeTimingStats(blackThinkMs);

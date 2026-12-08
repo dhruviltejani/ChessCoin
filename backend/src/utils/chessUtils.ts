@@ -121,6 +121,169 @@ export function decodeTcnToMoves(tcn: string): RawMoveInput[] {
   });
 }
 
+export interface ParsedTimeControl {
+  timeControl: string;
+  baseTimeMs: number;
+  incrementMs: number;
+}
+
+/**
+ * Parse a time control string (e.g. "600+0", "180+2", or "600") into normalized base/increment ms.
+ */
+export function parseTimeControl(timeControlRaw?: string): ParsedTimeControl {
+  const raw = (timeControlRaw || "").trim();
+  const plusMatch = raw.match(/^(\d+)\+(\d+)$/);
+  if (plusMatch) {
+    const baseSec = Number(plusMatch[1]);
+    const incSec = Number(plusMatch[2]);
+    if (Number.isFinite(baseSec) && Number.isFinite(incSec) && baseSec > 0 && incSec >= 0) {
+      return {
+        timeControl: `${baseSec}+${incSec}`,
+        baseTimeMs: baseSec * 1000,
+        incrementMs: incSec * 1000,
+      };
+    }
+  }
+
+  const suddenMatch = raw.match(/^(\d+)$/);
+  if (suddenMatch) {
+    const baseSec = Number(suddenMatch[1]);
+    if (Number.isFinite(baseSec) && baseSec > 0) {
+      return {
+        timeControl: `${baseSec}+0`,
+        baseTimeMs: baseSec * 1000,
+        incrementMs: 0,
+      };
+    }
+  }
+
+  return {
+    timeControl: "600+0",
+    baseTimeMs: 600_000,
+    incrementMs: 0,
+  };
+}
+
+/**
+ * Detect whether a non-PvP moveTimestampsMs array contains elapsed per-move think times
+ * (from legacy client recordings or tests) rather than remaining clock milliseconds.
+ */
+export function isElapsedThinkTimeArray(
+  timestamps: number[],
+  baseTimeMs: number,
+  incrementMs: number,
+  mode?: string
+): boolean {
+  if (mode === "pvp" || timestamps.length === 0 || baseTimeMs <= 0) {
+    return false;
+  }
+
+  let prevW = baseTimeMs;
+  let prevB = baseTimeMs;
+  let total = 0;
+
+  for (let i = 0; i < timestamps.length; i++) {
+    const val = timestamps[i];
+    if (!Number.isFinite(val) || val < 0) continue;
+    total += val;
+    if (i % 2 === 0) {
+      if (i > 0 && val > prevW + incrementMs) {
+        return true;
+      }
+      prevW = val;
+    } else {
+      if (i > 1 && val > prevB + incrementMs) {
+        return true;
+      }
+      prevB = val;
+    }
+  }
+
+  const firstTiny = timestamps[0] < baseTimeMs * 0.5;
+  const secondTiny = timestamps.length < 2 || timestamps[1] < baseTimeMs * 0.5;
+  const maxBudget = baseTimeMs * 2 + incrementMs * timestamps.length;
+  return firstTiny && secondTiny && total <= maxBudget;
+}
+
+/**
+ * Normalize move timestamps into remaining clock milliseconds per ply for PGN {[%clk ...]} tags.
+ */
+export function toRemainingClockTimestampsMs(
+  timestamps: number[] | undefined,
+  timeControl?: string,
+  mode?: string
+): number[] {
+  if (!Array.isArray(timestamps) || timestamps.length === 0) {
+    return [];
+  }
+
+  const { baseTimeMs, incrementMs } = parseTimeControl(timeControl);
+  if (!isElapsedThinkTimeArray(timestamps, baseTimeMs, incrementMs, mode)) {
+    return timestamps.map((ms) => (Number.isFinite(ms) && ms >= 0 ? Math.round(ms) : 0));
+  }
+
+  let whiteClock = baseTimeMs;
+  let blackClock = baseTimeMs;
+  const remaining: number[] = [];
+
+  for (let i = 0; i < timestamps.length; i++) {
+    const spent = Number.isFinite(timestamps[i]) && timestamps[i] >= 0 ? timestamps[i] : 0;
+    if (i % 2 === 0) {
+      whiteClock = Math.max(0, whiteClock - spent);
+      if (i > 0) whiteClock += incrementMs;
+      remaining.push(Math.round(whiteClock));
+    } else {
+      blackClock = Math.max(0, blackClock - spent);
+      blackClock += incrementMs;
+      remaining.push(Math.round(blackClock));
+    }
+  }
+
+  return remaining;
+}
+
+/**
+ * Extract per-side think times in milliseconds from either remaining clocks or elapsed timestamps.
+ */
+export function toThinkTimeTimestampsMs(
+  timestamps: number[] | undefined,
+  timeControl?: string,
+  mode?: string
+): { whiteThinkMs: number[]; blackThinkMs: number[] } {
+  const whiteThinkMs: number[] = [];
+  const blackThinkMs: number[] = [];
+  if (!Array.isArray(timestamps) || timestamps.length === 0) {
+    return { whiteThinkMs, blackThinkMs };
+  }
+
+  const { baseTimeMs, incrementMs } = parseTimeControl(timeControl);
+  if (isElapsedThinkTimeArray(timestamps, baseTimeMs, incrementMs, mode)) {
+    for (let i = 0; i < timestamps.length; i++) {
+      const spent = Number.isFinite(timestamps[i]) && timestamps[i] >= 0 ? timestamps[i] : 0;
+      if (i % 2 === 0) whiteThinkMs.push(spent);
+      else blackThinkMs.push(spent);
+    }
+    return { whiteThinkMs, blackThinkMs };
+  }
+
+  let prevW = baseTimeMs;
+  let prevB = baseTimeMs;
+  for (let i = 0; i < timestamps.length; i++) {
+    const rem = Number.isFinite(timestamps[i]) && timestamps[i] >= 0 ? timestamps[i] : 0;
+    if (i % 2 === 0) {
+      const spent = Math.max(0, prevW + (i > 0 ? incrementMs : 0) - rem);
+      whiteThinkMs.push(spent);
+      prevW = rem;
+    } else {
+      const spent = Math.max(0, prevB + incrementMs - rem);
+      blackThinkMs.push(spent);
+      prevB = rem;
+    }
+  }
+
+  return { whiteThinkMs, blackThinkMs };
+}
+
 /**
  * Format remaining clock milliseconds as H:MM:SS for standard PGN {[%clk ...]} comments.
  */
@@ -130,6 +293,94 @@ export function formatPgnClock(ms: number): string {
   const minutes = Math.floor((safeSeconds % 3600) / 60);
   const seconds = safeSeconds % 60;
   return `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+/**
+ * Format a date into PGN UTC date format (YYYY.MM.DD).
+ */
+export function formatPgnDateUtc(dateInput: Date | string | number): string {
+  const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(date.getTime())) {
+    return "????.??.??";
+  }
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(date.getUTCDate()).padStart(2, "0");
+  return `${y}.${m}.${d}`;
+}
+
+/**
+ * Format a date into PGN UTC time format (HH:MM:SS).
+ */
+export function formatPgnTimeUtc(dateInput: Date | string | number): string | null {
+  const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  const hh = String(date.getUTCHours()).padStart(2, "0");
+  const mm = String(date.getUTCMinutes()).padStart(2, "0");
+  const ss = String(date.getUTCSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
+
+/**
+ * Format a human-readable PGN Termination tag string.
+ */
+export function formatPgnTermination(
+  termination: GameTermination | string | null | undefined,
+  result: GameResult,
+  whiteName: string,
+  blackName: string
+): string {
+  if (result === "1-0") {
+    switch (termination) {
+      case "checkmate":
+        return `${whiteName} won by checkmate`;
+      case "resignation":
+        return `${whiteName} won by resignation`;
+      case "timeout":
+        return `${whiteName} won on time`;
+      case "aborted":
+        return "Game aborted";
+      default:
+        return `${whiteName} won`;
+    }
+  }
+  if (result === "0-1") {
+    switch (termination) {
+      case "checkmate":
+        return `${blackName} won by checkmate`;
+      case "resignation":
+        return `${blackName} won by resignation`;
+      case "timeout":
+        return `${blackName} won on time`;
+      case "aborted":
+        return "Game aborted";
+      default:
+        return `${blackName} won`;
+    }
+  }
+  if (result === "1/2-1/2") {
+    switch (termination) {
+      case "stalemate":
+        return "Game drawn by stalemate";
+      case "threefold_repetition":
+        return "Game drawn by repetition";
+      case "insufficient_material":
+        return "Game drawn by insufficient material";
+      case "fifty_move_rule":
+        return "Game drawn by 50-move rule";
+      case "agreement":
+        return "Game drawn by agreement";
+      default:
+        return "Game drawn";
+    }
+  }
+  return termination === "aborted" ? "Game aborted" : "Unterminated";
+}
+
+function sanitizePgnHeaderValue(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").replace(/"/g, "'").trim();
 }
 
 function toPromotionPiece(p?: string): "q" | "r" | "b" | "n" | undefined {
@@ -235,20 +486,30 @@ export function replayAndVerifyGame(input: ReplayGameInput): ReplayGameOutput {
     derivedTermination = "fifty_move_rule";
   }
 
-  if (startFen !== DEFAULT_POSITION) {
-    chess.setHeader("SetUp", "1");
-    chess.setHeader("FEN", startFen);
-  }
-  chess.setHeader("Event", input.headers?.Event || "ChessCoin Match");
-  chess.setHeader("Site", input.headers?.Site || "ChessCoin");
-  chess.setHeader("Result", derivedResult);
+  const mergedHeaders: Record<string, string> = {
+    Event: input.headers?.Event || "ChessCoin Match",
+    Site: input.headers?.Site || "ChessCoin",
+    ...(input.headers || {}),
+    Result: derivedResult,
+  };
 
-  if (input.headers) {
-    for (const [key, value] of Object.entries(input.headers)) {
-      if (value !== undefined && value !== null && value !== "") {
-        chess.setHeader(key, value);
+  if (startFen !== DEFAULT_POSITION) {
+    mergedHeaders.SetUp = "1";
+    mergedHeaders.FEN = startFen;
+  }
+
+  for (const [key, value] of Object.entries(mergedHeaders)) {
+    if (value !== undefined && value !== null && value !== "") {
+      const sanitized = sanitizePgnHeaderValue(String(value));
+      if (sanitized !== "") {
+        chess.setHeader(key, sanitized);
       }
     }
+  }
+
+  let pgn = chess.pgn();
+  if (replayedMoves.length === 0) {
+    pgn = pgn.replace(/\n ([01*\/-]+)$/, "\n\n$1");
   }
 
   return {
@@ -256,7 +517,7 @@ export function replayAndVerifyGame(input: ReplayGameInput): ReplayGameOutput {
     initialFen: startFen,
     finalFen: chess.fen(),
     tcn: encodeMovesToTcn(rawMovesForTcn),
-    pgn: chess.pgn(),
+    pgn,
     plyCount: replayedMoves.length,
     moves: replayedMoves,
     isGameOver: chess.isGameOver(),
@@ -264,4 +525,105 @@ export function replayAndVerifyGame(input: ReplayGameInput): ReplayGameOutput {
     derivedResult,
     derivedTermination,
   };
+}
+
+export interface CanonicalPgnParams {
+  mode: string;
+  rated?: boolean;
+  eventName?: string;
+  initialFen?: string;
+  tcn: string;
+  moveTimestampsMs?: number[];
+  timeControl?: string;
+  result: GameResult;
+  termination?: GameTermination | string | null;
+  whiteName: string;
+  blackName: string;
+  whiteRating?: number | null;
+  blackRating?: number | null;
+  startedAt?: Date | string | null;
+  endedAt?: Date | string | null;
+}
+
+const VALID_TERMINATIONS = new Set<string>([
+  "checkmate",
+  "resignation",
+  "timeout",
+  "stalemate",
+  "threefold_repetition",
+  "insufficient_material",
+  "fifty_move_rule",
+  "agreement",
+  "aborted",
+  "unknown",
+]);
+
+/**
+ * Build a complete, standard-compliant PGN string with normalized clock comments
+ * and UTC start/end date & time tags from canonical game data.
+ */
+export function buildCanonicalGamePgn(params: CanonicalPgnParams): ReplayGameOutput {
+  const tc = parseTimeControl(params.timeControl);
+  const normalizedClocks = toRemainingClockTimestampsMs(
+    params.moveTimestampsMs,
+    tc.timeControl,
+    params.mode
+  );
+
+  const startSource = params.startedAt ?? params.endedAt ?? null;
+  const endSource = params.endedAt ?? null;
+  const startDate = startSource ? formatPgnDateUtc(startSource) : null;
+  const startTime = startSource ? formatPgnTimeUtc(startSource) : null;
+  const endDate = endSource ? formatPgnDateUtc(endSource) : null;
+  const endTime = endSource ? formatPgnTimeUtc(endSource) : null;
+
+  const defaultEvent =
+    params.mode === "pvp"
+      ? params.rated
+        ? "ChessCoin Rated PvP"
+        : "ChessCoin Casual PvP"
+      : params.mode === "bot"
+        ? "ChessCoin Bot Match"
+        : "ChessCoin Local Match";
+
+  const headers: Record<string, string> = {
+    Event: params.eventName || defaultEvent,
+    Site: "ChessCoin",
+    ...(startDate && startDate !== "????.??.??" ? { Date: startDate } : {}),
+    White: params.whiteName || "White",
+    Black: params.blackName || "Black",
+    Result: params.result,
+    ...(startDate && startDate !== "????.??.??" ? { UTCDate: startDate } : {}),
+    ...(startTime ? { UTCTime: startTime, StartTime: startTime } : {}),
+    ...(endDate && endDate !== "????.??.??" ? { EndDate: endDate } : {}),
+    ...(endTime ? { EndTime: endTime } : {}),
+    ...(startTime || endTime ? { Timezone: "UTC" } : {}),
+    ...(params.whiteRating !== null && params.whiteRating !== undefined
+      ? { WhiteElo: String(params.whiteRating) }
+      : {}),
+    ...(params.blackRating !== null && params.blackRating !== undefined
+      ? { BlackElo: String(params.blackRating) }
+      : {}),
+    TimeControl: tc.timeControl,
+    Termination: formatPgnTermination(
+      params.termination,
+      params.result,
+      params.whiteName || "White",
+      params.blackName || "Black"
+    ),
+  };
+
+  const terminationOverride =
+    params.termination && VALID_TERMINATIONS.has(params.termination)
+      ? (params.termination as GameTermination)
+      : undefined;
+
+  return replayAndVerifyGame({
+    initialFen: params.initialFen,
+    tcn: params.tcn,
+    moveTimestampsMs: normalizedClocks,
+    headers,
+    resultOverride: params.result,
+    terminationOverride,
+  });
 }

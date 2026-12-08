@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
 import { Crown, Eye, Handshake, Loader2, RotateCcw, Swords, Trophy, X } from "lucide-react";
+import { formatTerminationReason } from "../lib/pgn";
 
 export interface GameOverModalProps {
   isOpen: boolean;
@@ -12,45 +13,6 @@ export interface GameOverModalProps {
   onReview: () => void;
   onNewMatch: () => void;
   onClose: () => void;
-}
-
-const TERMINATION_LABELS: Record<string, string> = {
-  checkmate: "Checkmate",
-  resignation: "Resignation",
-  time_forfeit: "Time Out",
-  timeout: "Time Out",
-  "time out": "Time Out",
-  stalemate: "Stalemate",
-  threefold_repetition: "Threefold Repetition",
-  "draw by repetition": "Threefold Repetition",
-  repetition: "Threefold Repetition",
-  insufficient_material: "Insufficient Material",
-  "insufficient material": "Insufficient Material",
-  fifty_move_rule: "50-Move Rule",
-  "50-move rule": "50-Move Rule",
-  agreement: "Agreement",
-  draw: "Agreement",
-  abandoned: "Abandonment",
-};
-
-function formatTerminationReason(raw?: string | null): string {
-  if (!raw) return "";
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  const normalized = trimmed.toLowerCase();
-  if (TERMINATION_LABELS[normalized]) {
-    return TERMINATION_LABELS[normalized];
-  }
-  if (normalized.endsWith("resigned")) {
-    return "Resignation";
-  }
-  if (normalized.includes("_")) {
-    return normalized
-      .split("_")
-      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-      .join(" ");
-  }
-  return trimmed;
 }
 
 function formatScoreDisplay(score: string): string {

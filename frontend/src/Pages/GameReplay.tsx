@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Download, Loader2, Menu, X } from "lucide-react";
+import { ArrowLeft, Check, Copy, Loader2, Menu, X } from "lucide-react";
 import Sidebar from "../components/Sidebar/Sidebar";
 import ChessGameView from "../components/chess/ChessGameView";
 import { useCurrentPlayer } from "../hooks/useAuth";
 import {
-  downloadGamePgn,
+  copyGamePgn,
   fetchGameDetail,
   type GameDetailResponse,
 } from "../lib/gamesApi";
+import { copyTextToClipboard, formatTerminationReason } from "../lib/pgn";
 
 export const GameReplayPage = () => {
   const { id } = useParams<{ id: string }>();
@@ -20,6 +21,8 @@ export const GameReplayPage = () => {
   const [gameDetail, setGameDetail] = useState<GameDetailResponse | null>(null);
   const [loadedGameId, setLoadedGameId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pgnCopied, setPgnCopied] = useState(false);
+  const [pgnCopyError, setPgnCopyError] = useState<string | null>(null);
 
   const { player } = useCurrentPlayer(location.state);
   const { displayName, user } = player;
@@ -52,6 +55,23 @@ export const GameReplayPage = () => {
       cancelled = true;
     };
   }, [id]);
+
+  const handleCopyGamePgn = async () => {
+    if (!gameDetail) return;
+    setPgnCopyError(null);
+    try {
+      if (gameDetail.pgn && gameDetail.pgn.trim()) {
+        await copyTextToClipboard(gameDetail.pgn);
+      } else {
+        await copyGamePgn(gameDetail.id);
+      }
+      setPgnCopied(true);
+      setTimeout(() => setPgnCopied(false), 2000);
+    } catch (err) {
+      setPgnCopyError(err instanceof Error ? err.message : "Failed to copy PGN");
+      setTimeout(() => setPgnCopyError(null), 3000);
+    }
+  };
 
   const handleSidebarItemClick = (item: string) => {
     const target = item.toLowerCase();
@@ -127,26 +147,51 @@ export const GameReplayPage = () => {
               <span>Back</span>
             </button>
             {gameDetail && (
-              <div className="truncate text-xs sm:text-sm font-semibold text-zinc-200">
-                <span>{gameDetail.white.name}</span>
-                <span className="text-zinc-500 mx-1.5">vs</span>
-                <span>{gameDetail.black.name}</span>
-                <span className="ml-2 px-2 py-0.5 rounded-md text-[10px] font-bold bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
-                  {gameDetail.result} • {gameDetail.termination}
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="truncate text-xs sm:text-sm font-semibold text-zinc-200 min-w-0">
+                  {gameDetail.white.name}
+                  <span className="text-zinc-500 mx-1.5">vs</span>
+                  {gameDetail.black.name}
+                </span>
+                <span className="inline-flex items-center shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full text-[11px] font-bold leading-none bg-cyan-500/20 border border-cyan-400/50 text-cyan-200">
+                  {gameDetail.result}
+                  {gameDetail.termination
+                    ? ` • ${formatTerminationReason(gameDetail.termination)}`
+                    : ""}
                 </span>
               </div>
             )}
           </div>
 
           {gameDetail && (
-            <button
-              type="button"
-              onClick={() => void downloadGamePgn(gameDetail.id)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-zinc-800 bg-[#121622] text-xs font-semibold text-zinc-300 hover:text-white hover:border-cyan-500/40 transition cursor-pointer shrink-0"
-            >
-              <Download className="h-3.5 w-3.5 text-cyan-400" />
-              <span className="hidden sm:inline">Download PGN</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {pgnCopyError && (
+                <span className="text-[11px] text-rose-400 font-medium hidden md:inline">
+                  {pgnCopyError}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleCopyGamePgn()}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer shrink-0 ${
+                  pgnCopied
+                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                    : "border-zinc-800 bg-[#121622] text-zinc-300 hover:text-white hover:border-cyan-500/40"
+                }`}
+              >
+                {pgnCopied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    <span className="hidden sm:inline">Copied PGN</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5 text-cyan-400" />
+                    <span className="hidden sm:inline">Copy PGN</span>
+                  </>
+                )}
+              </button>
+            </div>
           )}
         </header>
 

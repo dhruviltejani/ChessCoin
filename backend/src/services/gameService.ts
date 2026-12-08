@@ -2,6 +2,8 @@ import { pool, query } from "../config/db.js";
 import { enqueuePostGameJobs } from "./jobQueueService.js";
 import { DEFAULT_INITIAL_RATING } from "../utils/elo.js";
 import {
+  buildCanonicalGamePgn,
+  parseTimeControl,
   replayAndVerifyGame,
   type GameResult,
   type GameTermination,
@@ -60,11 +62,92 @@ function decodeCursor(raw?: string): HistoryCursor | null {
   }
 }
 
-function formatPgnDate(date: Date): string {
-  const y = date.getUTCFullYear();
-  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const d = String(date.getUTCDate()).padStart(2, "0");
-  return `${y}.${m}.${d}`;
+function resolveEventName(params: {
+  mode: string;
+  botId?: string | null;
+  whiteId?: string | null;
+  blackId?: string | null;
+  whiteName: string;
+  blackName: string;
+}): string | undefined {
+  if (params.mode !== "bot") return undefined;
+  const catalogBot = params.botId ? BOT_CATALOG[params.botId] : undefined;
+  if (catalogBot) return `ChessCoin vs ${catalogBot.name}`;
+  if (!params.whiteId && params.blackId) return `ChessCoin vs ${params.whiteName}`;
+  if (!params.blackId && params.whiteId) return `ChessCoin vs ${params.blackName}`;
+  return "ChessCoin Bot Match";
+}
+
+function buildPgnFromGameRow(row: {
+  mode: string;
+  rated: unknown;
+  bot_id?: string | null;
+  white_player_id?: string | null;
+  black_player_id?: string | null;
+  time_control: string;
+  result: string;
+  termination: string;
+  initial_fen: string;
+  tcn: string;
+  pgn?: string | null;
+  move_timestamps_ms?: unknown;
+  ply_count?: unknown;
+  white_name: string;
+  black_name: string;
+  white_rating_after?: number | null;
+  white_rating_before?: number | null;
+  black_rating_after?: number | null;
+  black_rating_before?: number | null;
+  started_at?: Date | string | null;
+  ended_at?: Date | string | null;
+}): string {
+  const tcn = typeof row.tcn === "string" ? row.tcn : "";
+  const plyCount = Number(row.ply_count ?? 0);
+  if (tcn.length > 0 || plyCount === 0) {
+    const whiteRating =
+      row.white_rating_after !== null && row.white_rating_after !== undefined
+        ? Number(row.white_rating_after)
+        : row.white_rating_before !== null && row.white_rating_before !== undefined
+          ? Number(row.white_rating_before)
+          : null;
+    const blackRating =
+      row.black_rating_after !== null && row.black_rating_after !== undefined
+        ? Number(row.black_rating_after)
+        : row.black_rating_before !== null && row.black_rating_before !== undefined
+          ? Number(row.black_rating_before)
+          : null;
+
+    const rebuilt = buildCanonicalGamePgn({
+      mode: row.mode,
+      rated: Boolean(row.rated),
+      eventName: resolveEventName({
+        mode: row.mode,
+        botId: row.bot_id ?? null,
+        whiteId: row.white_player_id ?? null,
+        blackId: row.black_player_id ?? null,
+        whiteName: row.white_name,
+        blackName: row.black_name,
+      }),
+      initialFen: row.initial_fen,
+      tcn,
+      moveTimestampsMs: Array.isArray(row.move_timestamps_ms)
+        ? (row.move_timestamps_ms as number[])
+        : [],
+      timeControl: row.time_control,
+      result: (row.result as GameResult) || "*",
+      termination: row.termination,
+      whiteName: row.white_name,
+      blackName: row.black_name,
+      whiteRating,
+      blackRating,
+      startedAt: row.started_at ?? null,
+      endedAt: row.ended_at ?? null,
+    });
+    if (rebuilt.valid) {
+      return rebuilt.pgn;
+    }
+  }
+  return typeof row.pgn === "string" ? row.pgn : "";
 }
 
 function resolveMonthRangeUtc(month: string): { startIso: string; endIso: string } {
@@ -142,6 +225,10 @@ export async function saveCompletedGame(userId: string, input: CompleteGameInput
     const resignedSide = input.resignedBy || input.playerColor;
     finalResult = resignedSide === "w" ? "0-1" : "1-0";
     finalTermination = "resignation";
+  } else if (input.termination === "timeout") {
+    const flaggedSide = input.resignedBy || initialReplay.turn;
+    finalResult = flaggedSide === "w" ? "0-1" : "1-0";
+    finalTermination = "timeout";
   } else if (input.termination === "agreement") {
     finalResult = "1/2-1/2";
     finalTermination = "agreement";
@@ -153,7 +240,9 @@ export async function saveCompletedGame(userId: string, input: CompleteGameInput
   }
 
   const endedAt = new Date();
-  const startedAt = input.startedAt ? new Date(input.startedAt) : endedAt;
+  const parsedStarted = input.startedAt ? new Date(input.startedAt) : endedAt;
+  const startedAt = Number.isNaN(parsedStarted.getTime()) ? endedAt : parsedStarted;
+  const parsedTc = parseTimeControl(input.timeControl);
 
   const isPlayerWhite = input.playerColor === "w";
   const whitePlayerId = isPlayerWhite ? user.id : null;
@@ -173,27 +262,23 @@ export async function saveCompletedGame(userId: string, input: CompleteGameInput
   const whiteRating = !isPlayerWhite && bot ? bot.rating : null;
   const blackRating = isPlayerWhite && bot ? bot.rating : null;
 
-  const pgnHeaders: Record<string, string> = {
-    Event: bot ? `ChessCoin vs ${bot.name}` : "ChessCoin Local Match",
-    Site: "ChessCoin",
-    Date: formatPgnDate(endedAt),
-    White: whiteName,
-    Black: blackName,
-    Result: finalResult,
-    TimeControl: input.timeControl,
-    Termination: finalTermination,
-    ...(whiteRating !== null ? { WhiteElo: String(whiteRating) } : {}),
-    ...(blackRating !== null ? { BlackElo: String(blackRating) } : {}),
-  };
-
-  // Second pass with final headers & result embedded in PGN
-  const finalReplay = replayAndVerifyGame({
+  // Second pass with final headers, normalized clock comments, & UTC date/time tags embedded in PGN
+  const finalReplay = buildCanonicalGamePgn({
+    mode: input.mode,
+    rated: false,
+    eventName: bot ? `ChessCoin vs ${bot.name}` : "ChessCoin Local Match",
     initialFen: initialReplay.initialFen,
     tcn: initialReplay.tcn,
     moveTimestampsMs: input.moveTimestampsMs,
-    headers: pgnHeaders,
-    resultOverride: finalResult,
-    terminationOverride: finalTermination,
+    timeControl: parsedTc.timeControl,
+    result: finalResult,
+    termination: finalTermination,
+    whiteName,
+    blackName,
+    whiteRating,
+    blackRating,
+    startedAt,
+    endedAt,
   });
 
   if (!finalReplay.valid) {
@@ -201,7 +286,7 @@ export async function saveCompletedGame(userId: string, input: CompleteGameInput
   }
 
   const timestamps = (input.moveTimestampsMs || []).slice(0, finalReplay.plyCount);
-  const opponentName = bot ? bot.name : isPlayerWhite ? "Local Opponent" : "Local Opponent";
+  const opponentName = bot ? bot.name : "Local Opponent";
   const opponentRating = bot ? bot.rating : null;
   const userOutcome = computeOutcomeForColor(finalResult, input.playerColor);
   const userAccuracy = isPlayerWhite
@@ -238,6 +323,8 @@ export async function saveCompletedGame(userId: string, input: CompleteGameInput
         rated,
         time_control,
         time_class,
+        base_time_ms,
+        increment_ms,
         status,
         result,
         termination,
@@ -258,8 +345,8 @@ export async function saveCompletedGame(userId: string, input: CompleteGameInput
         started_at,
         ended_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, false, $7, $8, 'completed', $9, $10,
-        $11, $12, $13, $14, $15, $16, $17, $18, $19, $19, $20, $20, $21, $22, $23, $24
+        $1, $2, $3, $4, $5, $6, false, $7, $8, $9, $10, 'completed', $11, $12,
+        $13, $14, $15, $16, $17, $18, $19, $20, $21, $21, $22, $22, $23, $24, $25, $26
       )
       RETURNING id`,
       [
@@ -269,8 +356,10 @@ export async function saveCompletedGame(userId: string, input: CompleteGameInput
         input.clientGameKey || null,
         bot?.id || null,
         input.mode,
-        input.timeControl,
+        parsedTc.timeControl,
         input.timeClass,
+        parsedTc.baseTimeMs,
+        parsedTc.incrementMs,
         finalResult,
         finalTermination,
         finalReplay.initialFen,
@@ -586,7 +675,29 @@ export async function getGameDetail(gameId: string, viewerUserId?: string) {
     initialFen: row.initial_fen as string,
     finalFen: (row.final_fen as string | null) ?? null,
     tcn: row.tcn as string,
-    pgn: (row.pgn as string | null) ?? "",
+    pgn: buildPgnFromGameRow({
+      mode: row.mode as string,
+      rated: row.rated,
+      bot_id: (row.bot_id as string | null) ?? null,
+      white_player_id: (row.white_player_id as string | null) ?? null,
+      black_player_id: (row.black_player_id as string | null) ?? null,
+      time_control: row.time_control as string,
+      result: row.result as string,
+      termination: row.termination as string,
+      initial_fen: row.initial_fen as string,
+      tcn: row.tcn as string,
+      pgn: (row.pgn as string | null) ?? null,
+      move_timestamps_ms: row.move_timestamps_ms,
+      ply_count: row.ply_count,
+      white_name: row.white_name as string,
+      black_name: row.black_name as string,
+      white_rating_after: (row.white_rating_after as number | null) ?? null,
+      white_rating_before: (row.white_rating_before as number | null) ?? null,
+      black_rating_after: (row.black_rating_after as number | null) ?? null,
+      black_rating_before: (row.black_rating_before as number | null) ?? null,
+      started_at: row.started_at as Date | string | null,
+      ended_at: row.ended_at as Date | string | null,
+    }),
     moveTimestampsMs: Array.isArray(row.move_timestamps_ms)
       ? (row.move_timestamps_ms as number[])
       : [],
@@ -624,31 +735,15 @@ export async function getGameDetail(gameId: string, viewerUserId?: string) {
 }
 
 /**
- * Export a single game's PGN text.
+ * Export a single game's canonical PGN text.
  */
 export async function getGamePgn(gameId: string, viewerUserId?: string): Promise<string> {
   const detail = await getGameDetail(gameId, viewerUserId);
-  if (detail.pgn && detail.pgn.trim()) {
-    return detail.pgn;
-  }
-
-  const rebuilt = replayAndVerifyGame({
-    initialFen: detail.initialFen,
-    tcn: detail.tcn,
-    moveTimestampsMs: detail.moveTimestampsMs,
-    resultOverride: detail.result as GameResult,
-    terminationOverride: detail.termination as GameTermination,
-    headers: {
-      White: detail.white.name,
-      Black: detail.black.name,
-      TimeControl: detail.timeControl,
-    },
-  });
-  return rebuilt.valid ? rebuilt.pgn : "";
+  return detail.pgn;
 }
 
 /**
- * Export up to 100 matching games from a user's history as a multi-game PGN file.
+ * Export up to 100 matching games from a user's history as a multi-game PGN text.
  */
 export async function exportUserHistoryPgn(
   userId: string,
@@ -676,7 +771,28 @@ export async function exportUserHistoryPgn(
   }
 
   const res = await query(
-    `SELECT g.pgn
+    `SELECT
+       g.mode,
+       g.rated,
+       g.bot_id,
+       g.white_player_id,
+       g.black_player_id,
+       g.time_control,
+       g.result,
+       g.termination,
+       g.initial_fen,
+       g.tcn,
+       g.pgn,
+       g.move_timestamps_ms,
+       g.ply_count,
+       g.white_name,
+       g.black_name,
+       g.white_rating_after,
+       g.white_rating_before,
+       g.black_rating_after,
+       g.black_rating_before,
+       g.started_at,
+       g.ended_at
      FROM player_games pg
      JOIN games g ON g.id = pg.game_id
      WHERE ${conditions.join(" AND ")}
@@ -686,7 +802,31 @@ export async function exportUserHistoryPgn(
   );
 
   return res.rows
-    .map((r) => (typeof r.pgn === "string" ? r.pgn.trim() : ""))
+    .map((r) =>
+      buildPgnFromGameRow({
+        mode: r.mode as string,
+        rated: r.rated,
+        bot_id: (r.bot_id as string | null) ?? null,
+        white_player_id: (r.white_player_id as string | null) ?? null,
+        black_player_id: (r.black_player_id as string | null) ?? null,
+        time_control: r.time_control as string,
+        result: r.result as string,
+        termination: r.termination as string,
+        initial_fen: r.initial_fen as string,
+        tcn: r.tcn as string,
+        pgn: (r.pgn as string | null) ?? null,
+        move_timestamps_ms: r.move_timestamps_ms,
+        ply_count: r.ply_count,
+        white_name: r.white_name as string,
+        black_name: r.black_name as string,
+        white_rating_after: (r.white_rating_after as number | null) ?? null,
+        white_rating_before: (r.white_rating_before as number | null) ?? null,
+        black_rating_after: (r.black_rating_after as number | null) ?? null,
+        black_rating_before: (r.black_rating_before as number | null) ?? null,
+        started_at: r.started_at as Date | string | null,
+        ended_at: r.ended_at as Date | string | null,
+      }).trim()
+    )
     .filter((p) => Boolean(p))
     .join("\n\n");
 }

@@ -44,6 +44,7 @@ import {
   type PvpGameSnapshot,
 } from "../lib/pvpApi";
 import { usePvpSocket } from "../hooks/usePvpSocket";
+import { buildClientPgn, copyTextToClipboard, type ClientGameResult } from "../lib/pgn";
 
 const TIME_PRESETS = [
   { tc: "60+0", label: "1+0", category: "Bullet", timeClass: "bullet" as const, Icon: Flame },
@@ -677,6 +678,28 @@ export const PvpPlayPage: React.FC = () => {
   const topColor: "w" | "b" = boardOrientation === "white" ? "b" : "w";
   const bottomColor: "w" | "b" = boardOrientation === "white" ? "w" : "b";
 
+  const handleCopyPvpPgn = useCallback(async () => {
+    if (!snapshot) return false;
+    const pgn = buildClientPgn({
+      initialFen: snapshot.initialFen,
+      moves: reconstructed.moves,
+      moveTimestampsMs: snapshot.moveTimestampsMs,
+      mode: "pvp",
+      rated: snapshot.rated,
+      timeControl: snapshot.timeControl,
+      whiteName: snapshot.white.name,
+      blackName: snapshot.black.name,
+      whiteRating: snapshot.white.rating,
+      blackRating: snapshot.black.rating,
+      result: (snapshot.result as ClientGameResult) || "*",
+      termination: snapshot.termination,
+      startedAt: snapshot.startedAt,
+      endedAt: snapshot.endedAt,
+    });
+    await copyTextToClipboard(pgn);
+    return true;
+  }, [snapshot, reconstructed.moves]);
+
   return (
     <div className="flex h-screen w-full bg-[#07090e] text-white overflow-hidden selection:bg-cyan-500/30 selection:text-cyan-200 font-sans">
       <div className="hidden md:flex shrink-0">
@@ -1126,6 +1149,7 @@ export const PvpPlayPage: React.FC = () => {
                     currentMoveIndex={activePlyIndex}
                     onSelectMove={handleSelectMove}
                     result={snapshot.result}
+                    onCopyPgn={handleCopyPvpPgn}
                     playbackControls={{
                       canGoBack,
                       canGoForward,
