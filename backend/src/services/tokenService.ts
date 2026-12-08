@@ -1,16 +1,20 @@
 import jwt, { type SignOptions } from "jsonwebtoken";
 import crypto from "crypto";
 
+export type AuthRole = "player" | "tournament_admin";
+
 export interface AuthTokenPayload {
   userId: string;
   handle: string;
   email: string;
+  role?: AuthRole;
 }
 
 interface RawJwtClaims extends jwt.JwtPayload {
   sub: string;
   handle: string;
   email: string;
+  role?: string;
 }
 
 let cachedDevSecret: string | null = null;
@@ -42,10 +46,12 @@ function getJwtSecret(): string {
  */
 export function signAuthToken(payload: AuthTokenPayload): string {
   const expiresIn = (process.env.JWT_EXPIRES_IN?.trim() || "7d") as SignOptions["expiresIn"];
+  const role: AuthRole = payload.role === "tournament_admin" ? "tournament_admin" : "player";
   return jwt.sign(
     {
       handle: payload.handle,
       email: payload.email,
+      role,
     },
     getJwtSecret(),
     {
@@ -72,5 +78,6 @@ export function verifyAuthToken(token: string): AuthTokenPayload {
     userId: decoded.sub,
     handle: typeof decoded.handle === "string" ? decoded.handle : "",
     email: typeof decoded.email === "string" ? decoded.email : "",
+    role: decoded.role === "tournament_admin" ? "tournament_admin" : "player",
   };
 }

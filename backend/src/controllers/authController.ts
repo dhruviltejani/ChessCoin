@@ -7,11 +7,17 @@ import {
   registerSchema,
   googleAuthSchema,
   loginSchema,
+  adminLoginSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
 } from "../schemas/authSchema.js";
 import { sendPasswordResetEmail } from "../services/mailService.js";
 import { signAuthToken } from "../services/tokenService.js";
+import {
+  authenticateTournamentAdmin,
+  getTournamentAdminById,
+  isReservedTournamentAdminEmail,
+} from "../services/tournamentAdminService.js";
 import type { AuthenticatedRequest } from "../middleware/authMiddleware.js";
 
 const googleClientId = process.env.GOOGLE_CLIENT_ID;
@@ -31,6 +37,7 @@ function serializeUserAndToken(user: DbUserRow) {
     userId: user.id,
     handle: user.handle,
     email: user.email,
+    role: "player",
   });
 
   return {
@@ -41,6 +48,7 @@ function serializeUserAndToken(user: DbUserRow) {
       handle: user.handle,
       email: user.email,
       avatarPiece: user.avatar_piece,
+      role: "player" as const,
       ...(user.created_at ? { createdAt: user.created_at } : {}),
     },
   };
@@ -60,6 +68,15 @@ export const registerUser = async (req: Request, res: Response): Promise<void> =
     }
 
     const { displayName, handle, email, password, avatarPiece } = parseResult.data;
+
+    if (isReservedTournamentAdminEmail(email)) {
+      res.status(403).json({
+        success: false,
+        message: "This email address is reserved for Tournament Administration",
+        field: "email",
+      });
+      return;
+    }
 
     // 2. Check for duplicate email (case-insensitive)
     const existingEmail = await query(
@@ -173,6 +190,16 @@ export const checkEmailAvailability = async (req: Request, res: Response): Promi
     }
 
     const email = emailParam.trim();
+
+    if (isReservedTournamentAdminEmail(email)) {
+      res.status(200).json({
+        success: true,
+        email,
+        available: false,
+        message: "Email address is reserved",
+      });
+      return;
+    }
 
     // Query for existing email (case-insensitive)
     const existingEmail = await query(
@@ -299,6 +326,14 @@ export const googleAuth = async (req: Request, res: Response): Promise<void> => 
     }
 
     const { googleId, email, name, picture } = payload;
+
+    if (isReservedTournamentAdminEmail(email)) {
+      res.status(403).json({
+        success: false,
+        message: "Tournament Admin accounts cannot sign in with Google. Please use email and password.",
+      });
+      return;
+    }
 
     // Check if user exists by google_id or email
     const existing = await query(
@@ -458,6 +493,30 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
 
     const { identifier, password } = parseResult.data;
 
+    // Route dedicated Tournament Admin email login through the admin credential store
+    if (isReservedTournamentAdminEmail(identifier)) {
+      const adminAuth = await authenticateTournamentAdmin(identifier, password);
+      if (!adminAuth.ok) {
+        res.status(401).json({
+          success: false,
+          message:
+            adminAuth.reason === "invalid_password"
+              ? "Incorrect password. Please try again."
+              : "Tournament Admin account not found",
+          field: adminAuth.reason === "invalid_password" ? "password" : "identifier",
+        });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        message: `Welcome back, ${adminAuth.user.displayName}!`,
+        token: adminAuth.token,
+        user: adminAuth.user,
+      });
+      return;
+    }
+
     // Search for user by email OR handle (case-insensitive)
     const userRes = await query(
       `SELECT id, display_name, handle, email, password_hash, avatar_piece, auth_provider, created_at
@@ -513,6 +572,55 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
   }
 };
 
+export const loginTournamentAdmin = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const parseResult = adminLoginSchema.safeParse({
+      email: (req.body.email || req.body.identifier || "").trim(),
+      password: req.body.password || "",
+    });
+
+    if (!parseResult.success) {
+      res.status(400).json({
+        success: false,
+        message: "Please enter both your Tournament Admin email and password",
+        errors: parseResult.error.flatten().fieldErrors,
+      });
+      return;
+    }
+
+    const { email, password } = parseResult.data;
+    if (!isReservedTournamentAdminEmail(email)) {
+      res.status(401).json({
+        success: false,
+        message: "Invalid tournament admin credentials. Access denied.",
+      });
+      return;
+    }
+
+    const adminAuth = await authenticateTournamentAdmin(email, password);
+    if (!adminAuth.ok) {
+      res.status(401).json({
+        success: false,
+        message: "Invalid tournament admin credentials. Access denied.",
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      message: `Welcome back, ${adminAuth.user.displayName}!`,
+      token: adminAuth.token,
+      user: adminAuth.user,
+    });
+  } catch (error) {
+    console.error("Error logging in tournament admin:", error);
+    res.status(500).json({
+      success: false,
+      message: "Internal server error during tournament admin sign in",
+    });
+  }
+};
+
 export const forgotPassword = async (req: Request, res: Response): Promise<void> => {
   try {
     const parseResult = forgotPasswordSchema.safeParse(req.body);
@@ -527,6 +635,15 @@ export const forgotPassword = async (req: Request, res: Response): Promise<void>
     }
 
     const { email } = parseResult.data;
+
+    if (isReservedTournamentAdminEmail(email)) {
+      res.status(403).json({
+        success: false,
+        message: "Password reset is not available for Tournament Admin credentials.",
+        field: "email",
+      });
+      return;
+    }
 
     // Check if user exists (case-insensitive)
     const userRes = await query(
@@ -727,6 +844,19 @@ export const getCurrentUser = async (req: AuthenticatedRequest, res: Response): 
       return;
     }
 
+    if (req.auth?.role === "tournament_admin") {
+      const admin = await getTournamentAdminById(userId, req.auth.email);
+      if (!admin) {
+        res.status(404).json({ success: false, message: "Tournament Admin account not found" });
+        return;
+      }
+      res.status(200).json({
+        success: true,
+        user: admin,
+      });
+      return;
+    }
+
     const userRes = await query(
       `SELECT id, display_name, handle, email, avatar_piece, created_at
        FROM users
@@ -749,6 +879,7 @@ export const getCurrentUser = async (req: AuthenticatedRequest, res: Response): 
         handle: user.handle,
         email: user.email,
         avatarPiece: user.avatar_piece,
+        role: "player" as const,
         createdAt: user.created_at,
       },
     });

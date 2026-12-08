@@ -1,3 +1,5 @@
+export type UserRole = "player" | "tournament_admin";
+
 export interface StoredUser {
   id: string;
   displayName: string;
@@ -5,7 +7,16 @@ export interface StoredUser {
   email: string;
   avatarPiece?: string;
   avatarUrl?: string;
+  role?: UserRole;
   createdAt?: string;
+}
+
+export function isTournamentAdminUser(user?: StoredUser | null): boolean {
+  return user?.role === "tournament_admin";
+}
+
+export function getDefaultHomePath(user?: StoredUser | null): string {
+  return isTournamentAdminUser(user) ? "/admin/tournaments/manage" : "/dashboard";
 }
 
 export interface AuthSession {
@@ -23,6 +34,8 @@ const AUTH_ONLY_PATHS = new Set([
   "/forgot-password",
   "/forget-password",
   "/complete-profile",
+  "/admin/signin",
+  "/admin/login",
 ]);
 
 function notifyAuthChange(): void {

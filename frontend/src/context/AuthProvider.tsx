@@ -29,7 +29,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           prev?.user?.handle === next?.user?.handle &&
           prev?.user?.email === next?.user?.email &&
           prev?.user?.avatarPiece === next?.user?.avatarPiece &&
-          prev?.user?.avatarUrl === next?.user?.avatarUrl
+          prev?.user?.avatarUrl === next?.user?.avatarUrl &&
+          prev?.user?.role === next?.user?.role
         ) {
           return prev;
         }
