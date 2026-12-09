@@ -2,7 +2,6 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { GoogleOAuthProvider } from "@react-oauth/google";
 import { AuthProvider } from "./context/AuthProvider";
 import {
-  AdminPublicOnlyRoute,
   FallbackRedirect,
   ProtectedRoute,
   PublicOnlyRoute,
@@ -21,7 +20,6 @@ import Tournaments from "./Pages/Tournaments";
 import GameReplayPage from "./Pages/GameReplay";
 import PvpPlayPage from "./Pages/PvpPlay";
 import ExplorerPage from "./Pages/Explorer";
-import TournamentAdminSignin from "./Pages/admin/TournamentAdminSignin";
 import CreateTournament from "./Pages/admin/CreateTournament";
 import ManageTournaments from "./Pages/admin/ManageTournaments";
 
@@ -46,12 +44,6 @@ function App() {
 
             {/* Password reset confirmation link remains accessible with a valid reset token */}
             <Route path="/reset-password" element={<ResetPassword />} />
-
-            {/* Tournament Admin login gate */}
-            <Route element={<AdminPublicOnlyRoute />}>
-              <Route path="/admin/signin" element={<TournamentAdminSignin />} />
-              <Route path="/admin/login" element={<Navigate to="/admin/signin" replace />} />
-            </Route>
 
             {/* Protected Tournament Admin routes */}
             <Route element={<TournamentAdminRoute />}>

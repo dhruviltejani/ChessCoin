@@ -7,7 +7,6 @@ import {
   registerSchema,
   googleAuthSchema,
   loginSchema,
-  adminLoginSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
 } from "../schemas/authSchema.js";
@@ -568,55 +567,6 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
     res.status(500).json({
       success: false,
       message: "Internal server error during sign in",
-    });
-  }
-};
-
-export const loginTournamentAdmin = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const parseResult = adminLoginSchema.safeParse({
-      email: (req.body.email || req.body.identifier || "").trim(),
-      password: req.body.password || "",
-    });
-
-    if (!parseResult.success) {
-      res.status(400).json({
-        success: false,
-        message: "Please enter both your Tournament Admin email and password",
-        errors: parseResult.error.flatten().fieldErrors,
-      });
-      return;
-    }
-
-    const { email, password } = parseResult.data;
-    if (!isReservedTournamentAdminEmail(email)) {
-      res.status(401).json({
-        success: false,
-        message: "Invalid tournament admin credentials. Access denied.",
-      });
-      return;
-    }
-
-    const adminAuth = await authenticateTournamentAdmin(email, password);
-    if (!adminAuth.ok) {
-      res.status(401).json({
-        success: false,
-        message: "Invalid tournament admin credentials. Access denied.",
-      });
-      return;
-    }
-
-    res.status(200).json({
-      success: true,
-      message: `Welcome back, ${adminAuth.user.displayName}!`,
-      token: adminAuth.token,
-      user: adminAuth.user,
-    });
-  } catch (error) {
-    console.error("Error logging in tournament admin:", error);
-    res.status(500).json({
-      success: false,
-      message: "Internal server error during tournament admin sign in",
     });
   }
 };

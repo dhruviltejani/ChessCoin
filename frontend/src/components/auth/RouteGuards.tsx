@@ -56,7 +56,7 @@ export const ProtectedRoute: React.FC<GuardProps> = ({ children }) => {
 
 /**
  * Restricts access exclusively to the authenticated Tournament Admin (`role === "tournament_admin"`).
- * Regular players and unauthenticated visitors are redirected to `/admin/signin`.
+ * Unauthenticated visitors are redirected to `/signin`, and non-admin players are redirected to `/dashboard`.
  */
 export const TournamentAdminRoute: React.FC<GuardProps> = ({ children }) => {
   const { user, isAuthenticated, isLoading } = useAuth();
@@ -66,43 +66,21 @@ export const TournamentAdminRoute: React.FC<GuardProps> = ({ children }) => {
     return <AuthLoadingScreen />;
   }
 
-  if (!isAuthenticated || !isTournamentAdminUser(user)) {
+  if (!isAuthenticated) {
     const requestedPath = `${location.pathname}${location.search}${location.hash}`;
     return (
       <Navigate
-        to="/admin/signin"
+        to="/signin"
         replace
         state={{
           from: requestedPath,
-          unauthorizedPlayer: isAuthenticated && !isTournamentAdminUser(user),
         }}
       />
     );
   }
 
-  return children ? <>{children}</> : <Outlet />;
-};
-
-/**
- * Wraps the Tournament Admin login page (`/admin/signin`).
- * Signed-in Tournament Admins skip straight to the admin panel, while guests or
- * regular players remain on the admin sign-in screen to authenticate as admin.
- */
-export const AdminPublicOnlyRoute: React.FC<GuardProps> = ({ children }) => {
-  const { user, isAuthenticated, isLoading } = useAuth();
-  const location = useLocation();
-
-  if (isLoading) {
-    return <AuthLoadingScreen />;
-  }
-
-  if (isAuthenticated && isTournamentAdminUser(user)) {
-    const candidate = getRedirectPath(
-      (location.state as { from?: unknown } | null)?.from,
-      "/admin/tournaments/manage"
-    );
-    const target = candidate.startsWith("/admin") ? candidate : "/admin/tournaments/manage";
-    return <Navigate to={target} replace />;
+  if (!isTournamentAdminUser(user)) {
+    return <Navigate to="/dashboard" replace />;
   }
 
   return children ? <>{children}</> : <Outlet />;

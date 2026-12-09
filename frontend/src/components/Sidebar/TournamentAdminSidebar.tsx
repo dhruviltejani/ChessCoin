@@ -47,9 +47,9 @@ export const TournamentAdminSidebar: React.FC<TournamentAdminSidebarProps> = ({
   const handleSignOut = () => {
     logout();
     onNavigate?.();
-    navigate("/admin/signin", {
+    navigate("/signin", {
       replace: true,
-      state: { message: "Signed out of Tournament Admin." },
+      state: { message: "You have signed out." },
     });
   };
 

@@ -12,6 +12,7 @@ import {
   listPublicTournaments,
   registerPlayerForTournament,
   TournamentServiceError,
+  unregisterPlayerFromTournament,
   updateTournament,
 } from "../services/tournamentService.js";
 
@@ -177,5 +178,36 @@ export const enrollInTournament = async (
     });
   } catch (error) {
     handleTournamentError(res, error, "Failed to register for tournament");
+  }
+};
+
+export const withdrawFromTournament = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    if (!req.auth?.userId) {
+      res.status(401).json({ success: false, message: "Please sign in to manage registration" });
+      return;
+    }
+    if (req.auth.role === "tournament_admin") {
+      res.status(403).json({
+        success: false,
+        message: "Switch to a player account to manage tournament registrations",
+      });
+      return;
+    }
+
+    const tournament = await unregisterPlayerFromTournament(
+      String(req.params.id),
+      req.auth.userId
+    );
+    res.status(200).json({
+      success: true,
+      message: `Withdrew registration from ${tournament.name}`,
+      tournament,
+    });
+  } catch (error) {
+    handleTournamentError(res, error, "Failed to withdraw from tournament");
   }
 };

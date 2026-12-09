@@ -12,6 +12,7 @@ import {
   getAdminTournaments,
   getPublicTournaments,
   updateAdminTournament,
+  withdrawFromTournament,
 } from "../controllers/tournamentController.js";
 
 export const adminTournamentRouter = Router();
@@ -25,3 +26,4 @@ adminTournamentRouter.delete("/:id", deleteAdminTournament);
 export const publicTournamentRouter = Router();
 publicTournamentRouter.get("/", optionalAuth, getPublicTournaments);
 publicTournamentRouter.post("/:id/register", requireAuth, enrollInTournament);
+publicTournamentRouter.delete("/:id/register", requireAuth, withdrawFromTournament);
