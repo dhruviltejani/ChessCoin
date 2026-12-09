@@ -132,9 +132,15 @@ const handleShutdown = async (signal: string) => {
     liveStateStore.close(),
     pool.end(),
   ]);
+  const forceExitTimer = setTimeout(() => {
+    process.exit(0);
+  }, 2000);
+  forceExitTimer.unref();
   httpServer.close(() => {
+    clearTimeout(forceExitTimer);
     process.exit(0);
   });
+  httpServer.closeAllConnections?.();
 };
 
 process.on("SIGTERM", () => {
