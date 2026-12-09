@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   BadgeCheck,
@@ -22,7 +23,6 @@ import Sidebar from "../components/Sidebar/Sidebar";
 import { useCurrentPlayer } from "../hooks/useAuth";
 import {
   fetchGameHistory,
-  type GameHistoryItem,
   type TimeClass,
 } from "../lib/gamesApi";
 import {
@@ -31,10 +31,10 @@ import {
   fetchMyRatings,
   joinMatchmakingRest,
   leaveMatchmakingRest,
-  type PlayerRatingsMap,
   type PvpGameSnapshot,
 } from "../lib/pvpApi";
 import { usePvpSocket } from "../hooks/usePvpSocket";
+import { queryKeys } from "../lib/queryClient";
 
 interface TimeControlPreset {
   tc: string;
@@ -317,10 +317,11 @@ function renderTimeClassMiniIcon(timeClass: TimeClass) {
 export const PlayPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   const { player, token: authToken } = useCurrentPlayer(location.state);
-  const { displayName, avatarUrl, user } = player;
+  const { userId, displayName, avatarUrl, user } = player;
 
   // Mode and preset selection state (default: Blitz 3 MIN)
   const [activeMode, setActiveMode] = useState<TimeClass>("blitz");
@@ -331,18 +332,41 @@ export const PlayPage: React.FC = () => {
     classical: "1800+0",
   });
 
-  // Live matchmaking & data state
-  const [ratings, setRatings] = useState<PlayerRatingsMap | null>(null);
-  const [historyItems, setHistoryItems] = useState<GameHistoryItem[]>([]);
-  const [historyLoadedForToken, setHistoryLoadedForToken] = useState<string | null>(null);
-  const isLoadingHistory = Boolean(authToken) && historyLoadedForToken !== authToken;
-  const [activeOngoingGame, setActiveOngoingGame] = useState<PvpGameSnapshot | null>(null);
+  // Live matchmaking & data state (ratings, active game, and recent history cached via React Query)
   const [searchingTc, setSearchingTc] = useState<string | null>(null);
   const [matchError, setMatchError] = useState<string | null>(null);
 
+  const activeGameQueryKey = queryKeys.activePvpGame(userId || "anon");
+
+  const ratingsQuery = useQuery({
+    queryKey: queryKeys.myRatings(userId || "anon"),
+    queryFn: fetchMyRatings,
+    enabled: Boolean(authToken),
+  });
+
+  const activeGameQuery = useQuery({
+    queryKey: activeGameQueryKey,
+    queryFn: fetchActivePvpGame,
+    enabled: Boolean(authToken),
+    staleTime: 15_000,
+  });
+
+  const recentHistoryQuery = useQuery({
+    queryKey: queryKeys.gameHistory(userId || "anon", { limit: 20 }),
+    queryFn: () => fetchGameHistory({ limit: 20 }),
+    enabled: Boolean(authToken),
+  });
+
+  const ratings = ratingsQuery.data ?? null;
+  const historyItems = useMemo(
+    () => recentHistoryQuery.data?.items ?? [],
+    [recentHistoryQuery.data]
+  );
+  const isLoadingHistory = Boolean(authToken) && recentHistoryQuery.isPending;
+  const activeOngoingGame = authToken ? (activeGameQuery.data ?? null) : null;
+
   // Friend challenge state
   const [selectedFriendId, setSelectedFriendId] = useState<string>("magnus");
-  const [isCreatingChallenge, setIsCreatingChallenge] = useState(false);
   const [challengeError, setChallengeError] = useState<string | null>(null);
   const [showGuestChallengePrompt, setShowGuestChallengePrompt] = useState(false);
   const [challengeInvite, setChallengeInvite] = useState<{
@@ -352,13 +376,6 @@ export const PlayPage: React.FC = () => {
     friendName: string;
   } | null>(null);
   const [copiedChallenge, setCopiedChallenge] = useState(false);
-
-  const searchingTcRef = useRef<string | null>(null);
-  const matchedNavigatingRef = useRef(false);
-
-  useEffect(() => {
-    searchingTcRef.current = searchingTc;
-  }, [searchingTc]);
 
   const activeModeConfig = useMemo(
     () => TIME_CONTROL_MODES.find((m) => m.id === activeMode) ?? TIME_CONTROL_MODES[1],
@@ -376,6 +393,44 @@ export const PlayPage: React.FC = () => {
     [selectedFriendId]
   );
 
+  const createChallengeMutation = useMutation({
+    mutationFn: (vars: {
+      timeControl: string;
+      rated: boolean;
+      preferredColor: "w" | "b" | "random";
+      timeControlLabel: string;
+      friendName: string;
+    }) =>
+      createChallengeGame({
+        timeControl: vars.timeControl,
+        rated: vars.rated,
+        preferredColor: vars.preferredColor,
+      }),
+    onMutate: () => {
+      setChallengeError(null);
+    },
+    onSuccess: (challenge, vars) => {
+      setChallengeInvite({
+        gameId: challenge.gameId,
+        invitePath: challenge.invitePath,
+        timeControlLabel: vars.timeControlLabel,
+        friendName: vars.friendName,
+      });
+      setCopiedChallenge(false);
+    },
+    onError: (err) => {
+      setChallengeError(err instanceof Error ? err.message : "Failed to create challenge link");
+    },
+  });
+  const isCreatingChallenge = createChallengeMutation.isPending;
+
+  const searchingTcRef = useRef<string | null>(null);
+  const matchedNavigatingRef = useRef(false);
+
+  useEffect(() => {
+    searchingTcRef.current = searchingTc;
+  }, [searchingTc]);
+
   const { isConnected, joinQueue, leaveQueue } = usePvpSocket({
     authToken,
     onSnapshot: () => undefined,
@@ -383,13 +438,17 @@ export const PlayPage: React.FC = () => {
       matchedNavigatingRef.current = true;
       setSearchingTc(null);
       setMatchError(null);
+      queryClient.setQueryData(activeGameQueryKey, snap);
+      queryClient.setQueryData(queryKeys.livePvpGame(snap.gameId), snap);
       navigate(`/pvp/${snap.gameId}`, { state: location.state });
     },
     onActiveGame: (snap) => {
-      setActiveOngoingGame(snap);
+      queryClient.setQueryData(activeGameQueryKey, snap);
     },
     onActiveGameCleared: (clearedId) => {
-      setActiveOngoingGame((prev) => (prev?.gameId === clearedId ? null : prev));
+      queryClient.setQueryData<PvpGameSnapshot | null>(activeGameQueryKey, (prev) =>
+        prev?.gameId === clearedId ? null : prev
+      );
     },
     onQueueJoined: (payload) => {
       setSearchingTc(payload.timeControl);
@@ -418,29 +477,6 @@ export const PlayPage: React.FC = () => {
       }
     };
   }, [leaveQueue]);
-
-  // Fetch player ratings, active game, and recent matches when authenticated
-  useEffect(() => {
-    if (!authToken) return;
-
-    let cancelled = false;
-
-    Promise.all([
-      fetchMyRatings().catch(() => null),
-      fetchActivePvpGame().catch(() => null),
-      fetchGameHistory({ limit: 20 }).catch(() => null),
-    ]).then(([ratingsRes, activeRes, historyRes]) => {
-      if (cancelled) return;
-      if (ratingsRes) setRatings(ratingsRes);
-      setActiveOngoingGame(activeRes);
-      if (historyRes) setHistoryItems(historyRes.items);
-      setHistoryLoadedForToken(authToken);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [authToken]);
 
   const handleSidebarItemClick = (id: string) => {
     const target = id.toLowerCase();
@@ -506,6 +542,8 @@ export const PlayPage: React.FC = () => {
       if (res.status === "matched" || res.status === "already_in_game") {
         matchedNavigatingRef.current = true;
         setSearchingTc(null);
+        queryClient.setQueryData(activeGameQueryKey, res.game);
+        queryClient.setQueryData(queryKeys.livePvpGame(res.game.gameId), res.game);
         navigate(`/pvp/${res.game.gameId}`, { state: location.state });
       }
     } catch (err) {
@@ -521,25 +559,16 @@ export const PlayPage: React.FC = () => {
       return;
     }
 
-    setIsCreatingChallenge(true);
-    try {
-      const challenge = await createChallengeGame({
+    if (createChallengeMutation.isPending) return;
+    await createChallengeMutation
+      .mutateAsync({
         timeControl: activePreset.tc,
         rated: true,
         preferredColor: "random",
-      });
-      setChallengeInvite({
-        gameId: challenge.gameId,
-        invitePath: challenge.invitePath,
         timeControlLabel: `${activeModeConfig.title} (${activePreset.shortLabel})`,
         friendName: selectedFriend.name,
-      });
-      setCopiedChallenge(false);
-    } catch (err) {
-      setChallengeError(err instanceof Error ? err.message : "Failed to create challenge link");
-    } finally {
-      setIsCreatingChallenge(false);
-    }
+      })
+      .catch(() => undefined);
   };
 
   const handleCopyInviteUrl = () => {

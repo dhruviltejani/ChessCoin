@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   CheckCircle2,
@@ -12,6 +13,13 @@ import {
   X,
 } from "lucide-react";
 import TournamentAdminLayout from "../../components/Sidebar/TournamentAdminLayout";
+import { queryKeys } from "../../lib/queryClient";
+import {
+  applyTournamentChangeToCaches,
+  broadcastTournamentChange,
+  invalidateTournamentCaches,
+  TOURNAMENT_QUERY_OPTIONS,
+} from "../../lib/tournamentCache";
 import {
   deleteAdminTournament,
   fetchAdminTournaments,
@@ -25,6 +33,7 @@ import {
   type TournamentItem,
   type TournamentStatus,
   type TournamentTimeClass,
+  type UpdateTournamentPayload,
 } from "../../lib/tournamentsApi";
 
 function getFormatPillClasses(timeClass: TournamentTimeClass): string {
@@ -73,54 +82,97 @@ interface EditFormState {
 
 export const ManageTournaments: React.FC = () => {
   const location = useLocation();
+  const queryClient = useQueryClient();
   const locationState = location.state as { flashMessage?: string } | null;
 
-  const [tournaments, setTournaments] = useState<TournamentItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(locationState?.flashMessage ?? null);
 
   // Edit modal state
   const [editing, setEditing] = useState<EditFormState | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
-  const [savingEdit, setSavingEdit] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
 
-  const [reloadTick, setReloadTick] = useState(0);
+  const tournamentsQuery = useQuery({
+    queryKey: queryKeys.adminTournaments(),
+    queryFn: fetchAdminTournaments,
+    ...TOURNAMENT_QUERY_OPTIONS,
+  });
 
-  useEffect(() => {
-    let cancelled = false;
-    fetchAdminTournaments()
-      .then((list) => {
-        if (!cancelled) {
-          setTournaments(list);
-          setLoadError(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setLoadError(
-            err instanceof Error ? err.message : "Failed to load tournaments."
-          );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [reloadTick]);
+  const tournaments = tournamentsQuery.data ?? [];
+  const loading =
+    tournamentsQuery.isPending ||
+    (tournamentsQuery.isFetching && tournaments.length === 0);
+  const loadError =
+    !tournamentsQuery.isFetching && tournamentsQuery.isError
+      ? tournamentsQuery.error instanceof Error
+        ? tournamentsQuery.error.message
+        : "Failed to load tournaments."
+      : null;
 
   const handleRetryLoad = () => {
-    setLoading(true);
-    setLoadError(null);
-    setReloadTick((prev) => prev + 1);
+    void tournamentsQuery.refetch();
   };
+
+  const updateTournamentMutation = useMutation({
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: UpdateTournamentPayload;
+    }) => updateAdminTournament(id, payload),
+    onMutate: () => {
+      setEditError(null);
+    },
+    onSuccess: ({ tournament, message }) => {
+      applyTournamentChangeToCaches(queryClient, {
+        action: "updated",
+        tournamentId: tournament.id,
+        tournament,
+      });
+      broadcastTournamentChange({
+        action: "updated",
+        tournamentId: tournament.id,
+        tournament,
+      });
+      invalidateTournamentCaches(queryClient, { admin: false, public: true });
+      setEditing(null);
+      setToast(message);
+    },
+    onError: (err) => {
+      setEditError(
+        err instanceof Error ? err.message : "Failed to save tournament changes."
+      );
+    },
+  });
+
+  const deleteTournamentMutation = useMutation({
+    mutationFn: (id: string) => deleteAdminTournament(id),
+    onMutate: () => {
+      setEditError(null);
+    },
+    onSuccess: (msg, deletedId) => {
+      applyTournamentChangeToCaches(queryClient, {
+        action: "deleted",
+        tournamentId: deletedId,
+      });
+      broadcastTournamentChange({
+        action: "deleted",
+        tournamentId: deletedId,
+      });
+      invalidateTournamentCaches(queryClient, { admin: false, public: true });
+      setEditing(null);
+      setToast(msg);
+    },
+    onError: (err) => {
+      setEditError(
+        err instanceof Error ? err.message : "Failed to delete tournament."
+      );
+    },
+  });
+
+  const savingEdit = updateTournamentMutation.isPending;
+  const deleting = deleteTournamentMutation.isPending;
 
   useEffect(() => {
     if (!toast) return;
@@ -148,7 +200,7 @@ export const ManageTournaments: React.FC = () => {
 
   const handleSaveEdit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!editing) return;
+    if (!editing || savingEdit || deleting) return;
     setEditError(null);
 
     const trimmedName = editing.name.trim();
@@ -190,49 +242,26 @@ export const ManageTournaments: React.FC = () => {
       return;
     }
 
-    setSavingEdit(true);
-    try {
-      const { tournament, message } = await updateAdminTournament(editing.id, {
-        name: trimmedName,
-        format: editing.format,
-        timeControl: editing.timeControl,
-        startsAt: startsAtDate.toISOString(),
-        prizePool: prizePoolNum,
-        entryFee: entryFeeNum,
-        maxPlayers: maxPlayersNum,
-        status: editing.status,
-      });
-
-      setTournaments((prev) =>
-        prev.map((item) => (item.id === tournament.id ? tournament : item))
-      );
-      setEditing(null);
-      setToast(message);
-    } catch (err) {
-      setEditError(
-        err instanceof Error ? err.message : "Failed to save tournament changes."
-      );
-    } finally {
-      setSavingEdit(false);
-    }
+    await updateTournamentMutation
+      .mutateAsync({
+        id: editing.id,
+        payload: {
+          name: trimmedName,
+          format: editing.format,
+          timeControl: editing.timeControl,
+          startsAt: startsAtDate.toISOString(),
+          prizePool: prizePoolNum,
+          entryFee: entryFeeNum,
+          maxPlayers: maxPlayersNum,
+          status: editing.status,
+        },
+      })
+      .catch(() => undefined);
   };
 
   const handleDelete = async () => {
-    if (!editing) return;
-    setEditError(null);
-    setDeleting(true);
-    try {
-      const msg = await deleteAdminTournament(editing.id);
-      setTournaments((prev) => prev.filter((item) => item.id !== editing.id));
-      setEditing(null);
-      setToast(msg);
-    } catch (err) {
-      setEditError(
-        err instanceof Error ? err.message : "Failed to delete tournament."
-      );
-    } finally {
-      setDeleting(false);
-    }
+    if (!editing || savingEdit || deleting) return;
+    await deleteTournamentMutation.mutateAsync(editing.id).catch(() => undefined);
   };
 
   const timeControlOptions = Array.from(

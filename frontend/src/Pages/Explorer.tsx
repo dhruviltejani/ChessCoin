@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Chess, type Square } from "chess.js";
 import { Chessboard, defaultPieces } from "react-chessboard";
 import {
@@ -25,9 +26,8 @@ import {
   fetchExplorerPosition,
   fetchPlayerArchivesList,
   fetchPlayerMonthlyArchive,
-  type ExplorerPositionResponse,
-  type PubApiMonthlyGame,
 } from "../lib/explorerApi";
+import { queryKeys } from "../lib/queryClient";
 
 interface ExplorerMoveEntry {
   san: string;
@@ -44,6 +44,7 @@ interface ExplorerLineState {
 export const ExplorerPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   const { player, token: authToken } = useCurrentPlayer(location.state);
   const { cleanHandle, handle, user } = player;
@@ -137,90 +138,88 @@ export const ExplorerPage: React.FC = () => {
     [boardChess]
   );
 
-  // Explorer stats state
-  const [explorerStats, setExplorerStats] = useState<ExplorerPositionResponse | null>(null);
-  const [loadedFen, setLoadedFen] = useState<string | null>(null);
-  const [explorerError, setExplorerError] = useState<string | null>(null);
-  const [isBackfilling, setIsBackfilling] = useState(false);
-  const [refreshNonce, setRefreshNonce] = useState(0);
+  // Explorer stats & archives cached via React Query
+  const [backfillError, setBackfillError] = useState<string | null>(null);
+  const [selectedArchiveOverride, setSelectedArchiveOverride] = useState<string>("");
 
-  const isLoadingStats = loadedFen !== `${currentFen}|${refreshNonce}`;
+  const explorerQuery = useQuery({
+    queryKey: queryKeys.explorerPosition(currentFen),
+    queryFn: () => fetchExplorerPosition(currentFen),
+    staleTime: 2 * 60_000,
+  });
 
-  useEffect(() => {
-    let cancelled = false;
-    const key = `${currentFen}|${refreshNonce}`;
+  const explorerStats = explorerQuery.data ?? null;
+  const isLoadingStats = explorerQuery.isPending;
+  const explorerQueryError = explorerQuery.isError
+    ? explorerQuery.error instanceof Error
+      ? explorerQuery.error.message
+      : "Failed to load position stats"
+    : null;
+  const explorerError = backfillError || explorerQueryError;
 
-    fetchExplorerPosition(currentFen)
-      .then((res) => {
-        if (!cancelled) {
-          setExplorerError(null);
-          setExplorerStats(res);
-          setLoadedFen(key);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setExplorerError(err instanceof Error ? err.message : "Failed to load position stats");
-          setLoadedFen(key);
-        }
-      });
+  const archivesQuery = useQuery({
+    queryKey: queryKeys.playerArchives(cleanHandle),
+    queryFn: () => fetchPlayerArchivesList(cleanHandle),
+    enabled: Boolean(cleanHandle),
+  });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [currentFen, refreshNonce]);
+  const archiveUrls = useMemo(
+    () => archivesQuery.data ?? [],
+    [archivesQuery.data]
+  );
 
-  // PubAPI Monthly Archives state
-  const [archiveUrls, setArchiveUrls] = useState<string[]>([]);
-  const [selectedArchive, setSelectedArchive] = useState<string>("");
-  const [monthlyGames, setMonthlyGames] = useState<PubApiMonthlyGame[]>([]);
-  const [archiveError, setArchiveError] = useState<string | null>(null);
+  const selectedArchive = useMemo(() => {
+    if (selectedArchiveOverride && archiveUrls.includes(selectedArchiveOverride)) {
+      return selectedArchiveOverride;
+    }
+    return archiveUrls.length > 0 ? archiveUrls[archiveUrls.length - 1] : "";
+  }, [archiveUrls, selectedArchiveOverride]);
 
-  useEffect(() => {
-    if (!cleanHandle) return;
-    let cancelled = false;
+  const archiveMatch = selectedArchive.match(/\/games\/(\d{4})\/(\d{2})$/);
+  const archiveYear = archiveMatch?.[1] ?? "";
+  const archiveMonth = archiveMatch?.[2] ?? "";
 
-    fetchPlayerArchivesList(cleanHandle)
-      .then((urls) => {
-        if (cancelled) return;
-        setArchiveUrls(urls);
-        if (urls.length > 0) {
-          setSelectedArchive(urls[urls.length - 1]);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setArchiveUrls([]);
-      });
+  const monthlyGamesQuery = useQuery({
+    queryKey: queryKeys.playerMonthlyArchive(cleanHandle, archiveYear, archiveMonth),
+    queryFn: () => fetchPlayerMonthlyArchive(cleanHandle, archiveYear, archiveMonth),
+    enabled: Boolean(cleanHandle && archiveYear && archiveMonth),
+  });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [cleanHandle]);
+  const monthlyGames = useMemo(
+    () => monthlyGamesQuery.data ?? [],
+    [monthlyGamesQuery.data]
+  );
+  const isLoadingMonthlyGames =
+    (Boolean(cleanHandle) && archivesQuery.isPending) ||
+    (Boolean(cleanHandle && archiveYear && archiveMonth) && monthlyGamesQuery.isPending);
+  const archiveError = monthlyGamesQuery.isError
+    ? monthlyGamesQuery.error instanceof Error
+      ? monthlyGamesQuery.error.message
+      : "Failed to load monthly archive"
+    : null;
 
-  useEffect(() => {
-    if (!selectedArchive) return;
-    const match = selectedArchive.match(/\/games\/(\d{4})\/(\d{2})$/);
-    if (!match) return;
-    const [, year, month] = match;
+  const backfillMutation = useMutation({
+    mutationFn: backfillExplorerIndex,
+    onMutate: () => {
+      setBackfillError(null);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["explorerPosition"] });
+      if (cleanHandle) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.playerArchives(cleanHandle),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ["playerMonthlyArchive", cleanHandle],
+        });
+      }
+    },
+    onError: (err) => {
+      setBackfillError(err instanceof Error ? err.message : "Backfill failed");
+    },
+  });
 
-    let cancelled = false;
-    fetchPlayerMonthlyArchive(cleanHandle, year, month)
-      .then((games) => {
-        if (!cancelled) {
-          setArchiveError(null);
-          setMonthlyGames(games);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setArchiveError(err instanceof Error ? err.message : "Failed to load monthly archive");
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [cleanHandle, selectedArchive]);
+  const isBackfilling = backfillMutation.isPending;
 
   const commitLine = useCallback((next: ExplorerLineState) => {
     lineRef.current = next;
@@ -294,17 +293,9 @@ export const ExplorerPage: React.FC = () => {
     onNextMove: handleStepForward,
   });
 
-  const handleBackfill = async () => {
-    if (!authToken || isBackfilling) return;
-    setIsBackfilling(true);
-    try {
-      await backfillExplorerIndex();
-      setRefreshNonce((n) => n + 1);
-    } catch (err) {
-      setExplorerError(err instanceof Error ? err.message : "Backfill failed");
-    } finally {
-      setIsBackfilling(false);
-    }
+  const handleBackfill = () => {
+    if (!authToken || backfillMutation.isPending) return;
+    backfillMutation.mutate();
   };
 
   const customSquareStyles = useMemo(() => {
@@ -403,7 +394,7 @@ export const ExplorerPage: React.FC = () => {
           {authToken && (
             <button
               type="button"
-              onClick={() => void handleBackfill()}
+              onClick={() => handleBackfill()}
               disabled={isBackfilling}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-zinc-800 bg-[#121622] hover:border-cyan-500/40 text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer disabled:opacity-50"
             >
@@ -699,7 +690,7 @@ export const ExplorerPage: React.FC = () => {
                 {archiveUrls.length > 0 && (
                   <select
                     value={selectedArchive}
-                    onChange={(e) => setSelectedArchive(e.target.value)}
+                    onChange={(e) => setSelectedArchiveOverride(e.target.value)}
                     aria-label="Select archive month"
                     className="bg-zinc-950 border border-zinc-800 rounded-xl px-2.5 py-1 text-xs font-mono text-zinc-300 outline-none focus:border-cyan-500/40"
                   >
@@ -717,6 +708,11 @@ export const ExplorerPage: React.FC = () => {
 
               {archiveError ? (
                 <p className="text-xs text-rose-400">{archiveError}</p>
+              ) : isLoadingMonthlyGames ? (
+                <div className="py-8 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                  <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                  <span>Loading monthly archive...</span>
+                </div>
               ) : archiveUrls.length === 0 ? (
                 <p className="text-xs text-zinc-400">
                   No monthly archive buckets found for {handle} yet.

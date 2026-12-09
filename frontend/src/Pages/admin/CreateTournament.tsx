@@ -1,10 +1,18 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, ChevronDown, Loader2, Upload } from "lucide-react";
 import TournamentAdminLayout from "../../components/Sidebar/TournamentAdminLayout";
+import { queryKeys } from "../../lib/queryClient";
+import {
+  applyTournamentChangeToCaches,
+  broadcastTournamentChange,
+  invalidateTournamentCaches,
+} from "../../lib/tournamentCache";
 import {
   createAdminTournament,
   deriveClientTimeClass,
+  fetchAdminTournaments,
   formatInr,
   formatTimeClassLabel,
   TOURNAMENT_FORMATS,
@@ -14,6 +22,7 @@ import {
 
 export const CreateTournament: React.FC = () => {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   const [name, setName] = useState("");
   const [format, setFormat] = useState<TournamentFormat>("Swiss System");
@@ -24,7 +33,6 @@ export const CreateTournament: React.FC = () => {
   const [maxPlayers, setMaxPlayers] = useState("");
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const timeClassLabel = useMemo(
     () => formatTimeClassLabel(deriveClientTimeClass(timeControl)),
@@ -47,8 +55,48 @@ export const CreateTournament: React.FC = () => {
     return null;
   }, [entryFee, maxPlayers]);
 
+  const createTournamentMutation = useMutation({
+    mutationFn: createAdminTournament,
+    onMutate: async () => {
+      setErrorMsg(null);
+      await queryClient.cancelQueries({ queryKey: queryKeys.adminTournaments() });
+    },
+    onSuccess: ({ tournament, message }) => {
+      applyTournamentChangeToCaches(
+        queryClient,
+        { action: "created", tournamentId: tournament.id, tournament },
+        { initializeAdminIfMissing: true, preserveIsRegistered: false }
+      );
+      broadcastTournamentChange({
+        action: "created",
+        tournamentId: tournament.id,
+        tournament,
+      });
+      invalidateTournamentCaches(queryClient, { admin: true, public: true });
+      navigate("/admin/tournaments/manage", {
+        state: { flashMessage: message },
+      });
+    },
+    onError: (err) => {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to publish tournament."
+      );
+    },
+  });
+
+  useEffect(() => {
+    void queryClient.prefetchQuery({
+      queryKey: queryKeys.adminTournaments(),
+      queryFn: fetchAdminTournaments,
+      staleTime: 0,
+    });
+  }, [queryClient]);
+
+  const isSubmitting = createTournamentMutation.isPending;
+
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setErrorMsg(null);
 
     const trimmedName = name.trim();
@@ -80,27 +128,16 @@ export const CreateTournament: React.FC = () => {
       return;
     }
 
-    setIsSubmitting(true);
-    try {
-      const { message } = await createAdminTournament({
+    await createTournamentMutation
+      .mutateAsync({
         name: trimmedName,
         format,
         timeControl,
         startsAt: combinedDate.toISOString(),
         entryFee: parsedFee,
         maxPlayers: parsedMaxPlayers,
-      });
-
-      navigate("/admin/tournaments/manage", {
-        state: { flashMessage: message },
-      });
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Failed to publish tournament."
-      );
-    } finally {
-      setIsSubmitting(false);
-    }
+      })
+      .catch(() => undefined);
   };
 
   return (

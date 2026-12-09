@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useQuery,
+} from "@tanstack/react-query";
+import {
   ArrowRight,
   ArrowUpRight,
   Award,
@@ -30,15 +35,15 @@ import {
   fetchDashboardStats,
   fetchGameHistory,
   type DashboardStatsResponse,
-  type GameHistoryItem,
   type TimeClass,
 } from "../lib/gamesApi";
 import {
   fetchPublicTournaments,
   formatInr,
   formatTimeClassLabel,
-  type TournamentItem,
 } from "../lib/tournamentsApi";
+import { TOURNAMENT_QUERY_OPTIONS } from "../lib/tournamentCache";
+import { queryKeys } from "../lib/queryClient";
 
 // --- SUB-COMPONENTS FOR DASHBOARD ---
 
@@ -296,73 +301,62 @@ export const Dashboard = () => {
   };
 
   const { player, isAuthenticated } = useCurrentPlayer(location.state);
-  const { displayName, user } = player;
+  const { userId, displayName, user } = player;
 
-  // Real Game History state (cursor pagination + timeClass & monthly archive filters)
-  const [historyItems, setHistoryItems] = useState<GameHistoryItem[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [availableMonths, setAvailableMonths] = useState<string[]>([]);
+  // Real Game History filters + export state (data cached via React Query)
   const [selectedMonth, setSelectedMonth] = useState<string>("");
   const [selectedTimeClass, setSelectedTimeClass] = useState<TimeClass | "">("");
-  const [loadedFilterKey, setLoadedFilterKey] = useState<string | null>(null);
-  const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
   const [isExportingPgn, setIsExportingPgn] = useState<boolean>(false);
   const [pgnCopied, setPgnCopied] = useState<boolean>(false);
-  const [historyError, setHistoryError] = useState<string | null>(null);
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [dashboardStats, setDashboardStats] = useState<DashboardStatsResponse | null>(null);
-  const [statsLoaded, setStatsLoaded] = useState<boolean>(false);
-  const [tournaments, setTournaments] = useState<TournamentItem[]>([]);
-  const [tournamentsLoaded, setTournamentsLoaded] = useState<boolean>(false);
-  const [tournamentsError, setTournamentsError] = useState<string | null>(null);
+  const [pgnExportError, setPgnExportError] = useState<string | null>(null);
+  const [initialNowMs] = useState<number>(() => Date.now());
 
-  const isLoadingStats = isAuthenticated && !statsLoaded;
-  const isLoadingTournaments = !tournamentsLoaded;
+  const dashboardStatsQuery = useQuery({
+    queryKey: queryKeys.dashboardStats(userId || "anon"),
+    queryFn: fetchDashboardStats,
+    enabled: isAuthenticated,
+  });
+
+  const tournamentsQuery = useQuery({
+    queryKey: queryKeys.tournaments(isAuthenticated ? userId || "auth" : "guest"),
+    queryFn: fetchPublicTournaments,
+    ...TOURNAMENT_QUERY_OPTIONS,
+  });
+
+  const historyQuery = useInfiniteQuery({
+    queryKey: queryKeys.gameHistory(userId || "anon", {
+      month: selectedMonth,
+      timeClass: selectedTimeClass,
+      limit: 10,
+    }),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      fetchGameHistory({
+        limit: 10,
+        cursor: pageParam,
+        month: selectedMonth || undefined,
+        timeClass: selectedTimeClass || undefined,
+      }),
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    placeholderData: keepPreviousData,
+    enabled: isAuthenticated,
+  });
+
+  const isLoadingStats = isAuthenticated && dashboardStatsQuery.isPending;
+  const dashboardStats = dashboardStatsQuery.data ?? null;
   const ratings = dashboardStats?.ratings ?? null;
   const summary = dashboardStats?.summary ?? null;
 
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    let cancelled = false;
-    fetchDashboardStats()
-      .then((stats) => {
-        if (!cancelled) {
-          setDashboardStats(stats);
-          setStatsLoaded(true);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setStatsLoaded(true);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isAuthenticated]);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchPublicTournaments()
-      .then((list) => {
-        if (!cancelled) {
-          setTournaments(list);
-          setTournamentsError(null);
-          setTournamentsLoaded(true);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setTournamentsError(
-            err instanceof Error ? err.message : "Failed to load tournaments"
-          );
-          setTournamentsLoaded(true);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isAuthenticated]);
+  const isLoadingTournaments = tournamentsQuery.isPending;
+  const tournamentsError = tournamentsQuery.isError
+    ? tournamentsQuery.error instanceof Error
+      ? tournamentsQuery.error.message
+      : "Failed to load tournaments"
+    : null;
+  const tournaments = useMemo(
+    () => tournamentsQuery.data ?? [],
+    [tournamentsQuery.data]
+  );
 
   const liveTournaments = useMemo(
     () => tournaments.filter((t) => t.status === "live"),
@@ -400,41 +394,34 @@ export const Dashboard = () => {
       ).slice(0, 3),
     [activeTournaments, completedTournaments]
   );
-  const historyFilterKey = `${selectedMonth}|${selectedTimeClass}`;
-  const isLoadingHistory = isAuthenticated && loadedFilterKey !== historyFilterKey;
 
-  useEffect(() => {
-    if (!isAuthenticated) return;
+  const isLoadingHistory =
+    isAuthenticated &&
+    (historyQuery.isPending ||
+      (historyQuery.isFetching && historyQuery.isPlaceholderData));
+  const isLoadingMore = historyQuery.isFetchingNextPage;
+  const hasNextHistoryPage = Boolean(historyQuery.hasNextPage);
+  const nowMs = historyQuery.dataUpdatedAt || initialNowMs;
 
-    let cancelled = false;
+  const availableMonths = useMemo(
+    () => historyQuery.data?.pages[0]?.availableMonths ?? [],
+    [historyQuery.data]
+  );
 
-    fetchGameHistory({
-      limit: 10,
-      month: selectedMonth || undefined,
-      timeClass: selectedTimeClass || undefined,
-    })
-      .then((res) => {
-        if (cancelled) return;
-        setHistoryError(null);
-        setHistoryItems(res.items);
-        setNextCursor(res.nextCursor);
-        setNowMs(Date.now());
-        if (res.availableMonths.length > 0) {
-          setAvailableMonths(res.availableMonths);
-        }
-        setLoadedFilterKey(historyFilterKey);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setHistoryError(err instanceof Error ? err.message : "Failed to load game history");
-          setLoadedFilterKey(historyFilterKey);
-        }
-      });
+  const historyItems = useMemo(
+    () =>
+      isLoadingHistory
+        ? []
+        : historyQuery.data?.pages.flatMap((page) => page.items) ?? [],
+    [historyQuery.data, isLoadingHistory]
+  );
 
-    return () => {
-      cancelled = true;
-    };
-  }, [isAuthenticated, selectedMonth, selectedTimeClass, historyFilterKey]);
+  const historyError =
+    historyQuery.isError && historyItems.length === 0
+      ? historyQuery.error instanceof Error
+        ? historyQuery.error.message
+        : "Failed to load game history"
+      : null;
 
   useEffect(() => {
     if (activeTab !== "home") return;
@@ -447,29 +434,14 @@ export const Dashboard = () => {
   }, [activeTab, state?.scrollToHistory, location.hash]);
 
   const handleLoadMoreHistory = async () => {
-    if (!nextCursor || isLoadingMore) return;
-    setIsLoadingMore(true);
-    try {
-      const res = await fetchGameHistory({
-        limit: 10,
-        cursor: nextCursor,
-        month: selectedMonth || undefined,
-        timeClass: selectedTimeClass || undefined,
-      });
-      setHistoryItems((prev) => [...prev, ...res.items]);
-      setNextCursor(res.nextCursor);
-      setNowMs(Date.now());
-    } catch (err) {
-      setHistoryError(err instanceof Error ? err.message : "Failed to load more games");
-    } finally {
-      setIsLoadingMore(false);
-    }
+    if (!hasNextHistoryPage || isLoadingMore) return;
+    await historyQuery.fetchNextPage();
   };
 
   const handleCopyHistoryPgn = async () => {
     if (!isAuthenticated || isExportingPgn) return;
     setIsExportingPgn(true);
-    setHistoryError(null);
+    setPgnExportError(null);
     try {
       const copied = await copyHistoryPgn({
         month: selectedMonth || undefined,
@@ -479,10 +451,10 @@ export const Dashboard = () => {
         setPgnCopied(true);
         setTimeout(() => setPgnCopied(false), 2000);
       } else {
-        setHistoryError("No games available to copy for the selected filters");
+        setPgnExportError("No games available to copy for the selected filters");
       }
     } catch (err) {
-      setHistoryError(err instanceof Error ? err.message : "Failed to copy PGN");
+      setPgnExportError(err instanceof Error ? err.message : "Failed to copy PGN");
     } finally {
       setIsExportingPgn(false);
     }
@@ -972,7 +944,10 @@ export const Dashboard = () => {
                           <button
                             key={tc || "all"}
                             type="button"
-                            onClick={() => setSelectedTimeClass(tc)}
+                            onClick={() => {
+                              setPgnExportError(null);
+                              setSelectedTimeClass(tc);
+                            }}
                             className={`px-2 py-1 rounded-lg capitalize transition cursor-pointer ${
                               selectedTimeClass === tc
                                 ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
@@ -988,7 +963,10 @@ export const Dashboard = () => {
                       {availableMonths.length > 0 && (
                         <select
                           value={selectedMonth}
-                          onChange={(e) => setSelectedMonth(e.target.value)}
+                          onChange={(e) => {
+                            setPgnExportError(null);
+                            setSelectedMonth(e.target.value);
+                          }}
                           aria-label="Filter by month"
                           className="bg-[#0c101a] border border-zinc-800/80 rounded-xl px-2.5 py-1 text-[11px] font-semibold text-zinc-300 outline-none focus:border-cyan-500/40 cursor-pointer"
                         >
@@ -1023,6 +1001,12 @@ export const Dashboard = () => {
                     </div>
                   </div>
 
+                  {pgnExportError && (
+                    <div className="mb-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-400">
+                      {pgnExportError}
+                    </div>
+                  )}
+
                   <div className="rounded-2xl bg-[#0c101a]/90 border border-zinc-800/80 overflow-x-auto shadow-xl">
                     {!isAuthenticated ? (
                       <div className="p-8 text-center space-y-2.5">
@@ -1043,8 +1027,15 @@ export const Dashboard = () => {
                         <span>Loading game archive...</span>
                       </div>
                     ) : historyError ? (
-                      <div className="p-6 text-center text-xs text-rose-400">
-                        {historyError}
+                      <div className="p-6 text-center space-y-2.5">
+                        <p className="text-xs text-rose-400">{historyError}</p>
+                        <button
+                          type="button"
+                          onClick={() => void historyQuery.refetch()}
+                          className="px-3.5 py-1.5 rounded-xl border border-zinc-700/80 bg-zinc-800/40 hover:bg-zinc-800 text-xs font-semibold text-zinc-200 cursor-pointer"
+                        >
+                          Retry
+                        </button>
                       </div>
                     ) : historyItems.length === 0 ? (
                       <div className="p-8 text-center space-y-2.5">
@@ -1183,17 +1174,26 @@ export const Dashboard = () => {
                           </tbody>
                         </table>
 
-                        {nextCursor && (
-                          <div className="p-3 border-t border-zinc-800/60 flex justify-center">
-                            <button
-                              type="button"
-                              onClick={() => void handleLoadMoreHistory()}
-                              disabled={isLoadingMore}
-                              className="px-4 py-1.5 rounded-xl border border-zinc-700/80 bg-zinc-900 hover:bg-zinc-800 text-xs font-semibold text-zinc-300 hover:text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                            >
-                              {isLoadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                              <span>{isLoadingMore ? "Loading..." : "Load More Games"}</span>
-                            </button>
+                        {(hasNextHistoryPage || historyQuery.isFetchNextPageError) && (
+                          <div className="p-3 border-t border-zinc-800/60 flex flex-col items-center gap-2">
+                            {historyQuery.isFetchNextPageError && (
+                              <span className="text-xs text-rose-400">
+                                {historyQuery.error instanceof Error
+                                  ? historyQuery.error.message
+                                  : "Failed to load more games"}
+                              </span>
+                            )}
+                            {hasNextHistoryPage && (
+                              <button
+                                type="button"
+                                onClick={() => void handleLoadMoreHistory()}
+                                disabled={isLoadingMore}
+                                className="px-4 py-1.5 rounded-xl border border-zinc-700/80 bg-zinc-900 hover:bg-zinc-800 text-xs font-semibold text-zinc-300 hover:text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                {isLoadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                                <span>{isLoadingMore ? "Loading..." : "Load More Games"}</span>
+                              </button>
+                            )}
                           </div>
                         )}
                       </>

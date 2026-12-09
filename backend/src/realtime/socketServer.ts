@@ -26,6 +26,7 @@ import {
 } from "../services/pvpService.js";
 import { liveStateStore } from "../services/liveStateStore.js";
 import { realtimePubSub, type RealtimeBroadcastMessage } from "./pubsub.js";
+import { subscribeTournamentUpdates } from "./tournamentEvents.js";
 import {
   presenceStore,
   type GamePlayerRole,
@@ -86,6 +87,7 @@ const CLOCK_SWEEP_INTERVAL_MS = 500;
 let ioInstance: SocketIOServer | null = null;
 let deadlineTimer: ReturnType<typeof setInterval> | null = null;
 let unsubscribePubSub: (() => void) | null = null;
+let unsubscribeTournamentEvents: (() => void) | null = null;
 const pendingQueueCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const rateLimiter = new SocketRateLimiter();
 
@@ -135,6 +137,7 @@ function clearPendingQueueCleanup(userId: string): void {
 function deliverPubSubMessage(io: SocketIOServer, msg: RealtimeBroadcastMessage): void {
   if (msg.targetType === "global") {
     io.emit(msg.event, msg.payload);
+    io.of("/tournaments").emit(msg.event, msg.payload);
     return;
   }
 
@@ -258,6 +261,24 @@ export function initSocketServer(
     .catch((err) => {
       console.error("[pubsub] Subscription setup failed:", err);
     });
+
+  // Dedicated lightweight namespace for real-time tournament schedule/count updates
+  const tournamentsNamespace = io.of("/tournaments");
+  tournamentsNamespace.on("connection", (socket) => {
+    socket.on("error", () => undefined);
+  });
+
+  if (unsubscribeTournamentEvents) {
+    unsubscribeTournamentEvents();
+  }
+  unsubscribeTournamentEvents = subscribeTournamentUpdates((event) => {
+    void realtimePubSub.publish({
+      targetType: "global",
+      targetId: "global",
+      event: "tournaments_updated",
+      payload: event,
+    });
+  });
 
   // Require valid JWT on WebSocket handshake
   io.use((socket, next) => {
@@ -739,6 +760,11 @@ export async function stopSocketServer(): Promise<void> {
   if (unsubscribePubSub) {
     unsubscribePubSub();
     unsubscribePubSub = null;
+  }
+
+  if (unsubscribeTournamentEvents) {
+    unsubscribeTournamentEvents();
+    unsubscribeTournamentEvents = null;
   }
 
   if (ioInstance) {

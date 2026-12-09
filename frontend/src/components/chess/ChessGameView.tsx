@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Chess, type Square } from "chess.js";
 import { Chessboard, defaultPieces, type Arrow } from "react-chessboard";
 import { Eye, Flag, Minimize2, RotateCcw, X } from "lucide-react";
@@ -21,7 +22,9 @@ import { chessSound } from "../../services/chessSoundService";
 import { getChessBotById, type ChessBot } from "../../data/chessBots";
 import { chessBotEngine } from "../../services/chessBotEngine";
 import { getAuthToken } from "../../lib/auth";
+import { useAuth } from "../../hooks/useAuth";
 import { fetchMyRatings } from "../../lib/pvpApi";
+import { queryKeys } from "../../lib/queryClient";
 import { usePlayBoardLayout } from "../../hooks/usePlayBoardLayout";
 import { useMoveNavigationKeys } from "../../hooks/useMoveNavigationKeys";
 import { useMovePlayback } from "../../hooks/useMovePlayback";
@@ -55,6 +58,8 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
   replayGame = null,
 }) => {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { user, isAuthenticated } = useAuth();
   const isReplayMode = Boolean(replayGame);
   const initialReplayState = useMemo(
     () => (replayGame ? rebuildReplayStateFromGame(replayGame) : null),
@@ -73,7 +78,6 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     }
     return initialPlayerColor;
   });
-  const [playerRapidRating, setPlayerRapidRating] = useState<number>(1200);
   const [clocks, setClocks] = useState<{ w: number; b: number }>({
     w: BASE_PLAY_CLOCK_MS,
     b: BASE_PLAY_CLOCK_MS,
@@ -236,23 +240,44 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
 
   const lastTickPerfRef = useRef<number>(0);
 
-  // Fetch signed-in player's rapid rating for live play bars
-  useEffect(() => {
-    if (isReplayMode || !getAuthToken()) return;
-    let cancelled = false;
-    fetchMyRatings()
-      .then((ratings) => {
-        if (!cancelled && ratings?.rapid?.rating) {
-          setPlayerRapidRating(ratings.rapid.rating);
-        }
-      })
-      .catch(() => {
-        // Keep default 1200 when offline
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isReplayMode]);
+  // Fetch signed-in player's rapid rating for live play bars (cached via React Query)
+  const ratingsQuery = useQuery({
+    queryKey: queryKeys.myRatings(user?.id || "anon"),
+    queryFn: fetchMyRatings,
+    enabled: !isReplayMode && isAuthenticated,
+  });
+  const playerRapidRating = ratingsQuery.data?.rapid?.rating ?? 1200;
+
+  const { mutateAsync: saveCompletedGameMutateAsync } = useMutation({
+    mutationFn: (payload: CompleteGamePayload) => saveCompletedGame(payload),
+    onSuccess: (saved) => {
+      if (saved.analysis) {
+        queryClient.setQueryData(queryKeys.gameDetail(saved.id), saved);
+      } else {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.gameDetail(saved.id) });
+      }
+      void queryClient.invalidateQueries({ queryKey: ["dashboardStats"] });
+      void queryClient.invalidateQueries({ queryKey: ["gameHistory"] });
+      void queryClient.invalidateQueries({ queryKey: ["explorerPosition"] });
+      void queryClient.invalidateQueries({ queryKey: ["playerArchives"] });
+      void queryClient.invalidateQueries({ queryKey: ["playerMonthlyArchive"] });
+    },
+  });
+
+  const { mutateAsync: saveGameAnalysisMutateAsync } = useMutation({
+    mutationFn: ({
+      gameId,
+      payload,
+    }: {
+      gameId: string;
+      payload: Parameters<typeof saveGameAnalysisApi>[1];
+    }) => saveGameAnalysisApi(gameId, payload),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.gameDetail(updated.id), updated);
+      void queryClient.invalidateQueries({ queryKey: ["dashboardStats"] });
+      void queryClient.invalidateQueries({ queryKey: ["gameHistory"] });
+    },
+  });
 
   useEffect(() => {
     if (!confirmResign) return;
@@ -307,7 +332,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
         startedAt: startedAtRef.current,
       };
 
-      saveCompletedGame(payload)
+      saveCompletedGameMutateAsync(payload)
         .then((saved) => {
           savedGameIdRef.current = saved.id;
           setSavedGameId(saved.id);
@@ -319,7 +344,15 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
           setSaveStatus("error");
         });
     },
-    [isReplayMode, selectedBot, playerColor, isAnalysisOn, whiteAccuracy, blackAccuracy]
+    [
+      isReplayMode,
+      selectedBot,
+      playerColor,
+      isAnalysisOn,
+      whiteAccuracy,
+      blackAccuracy,
+      saveCompletedGameMutateAsync,
+    ]
   );
 
   const persistFinishedGameRef = useRef(persistFinishedGame);
@@ -566,11 +599,14 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
                 1,
                 Math.min(99, Math.round(depths.reduce((a, b) => a + b, 0) / depths.length))
               );
-              saveGameAnalysisApi(persistedId, {
-                engineDepth: avgDepth,
-                whiteAccuracy: nextWhiteAcc,
-                blackAccuracy: nextBlackAcc,
-                moveEvaluations: updated,
+              saveGameAnalysisMutateAsync({
+                gameId: persistedId,
+                payload: {
+                  engineDepth: avgDepth,
+                  whiteAccuracy: nextWhiteAcc,
+                  blackAccuracy: nextBlackAcc,
+                  moveEvaluations: updated,
+                },
               }).catch(() => {
                 // Ignore background analysis sync error
               });
@@ -583,7 +619,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
           queuedAnalysisKeysRef.current.delete(key);
         });
     },
-    []
+    [saveGameAnalysisMutateAsync]
   );
 
   // When Analysis is toggled ON mid-game or post-game, evaluate any unanalyzed moves
@@ -794,14 +830,27 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     };
   }, [isReplayMode, selectedBot, isGameOver, isViewingCurrent, game, botColor, moveHistory, makeMove]);
 
+  const replayGameId = replayGame?.id ?? null;
+  const replayGameRef = useRef<GameDetailResponse | null>(replayGame);
+  const initialReplayStateRef = useRef(initialReplayState);
+  useEffect(() => {
+    replayGameRef.current = replayGame;
+    initialReplayStateRef.current = initialReplayState;
+  }, [replayGame, initialReplayState]);
+
   // Run full-game Stockfish 19 NNUE analysis during replay if not deeply cached yet
   useEffect(() => {
-    if (!isReplayMode || !replayGame || !isAnalysisOn || replayAnalyzedRef.current) return;
-    const sourceMoves = initialReplayState?.moves;
-    const sourceFens = initialReplayState?.fens;
+    const activeReplayGame = replayGameRef.current;
+    const activeInitialState = initialReplayStateRef.current;
+    if (!isReplayMode || !replayGameId || !activeReplayGame || !isAnalysisOn || replayAnalyzedRef.current) {
+      return;
+    }
+    const sourceMoves = activeInitialState?.moves;
+    const sourceFens = activeInitialState?.fens;
     if (!sourceMoves || sourceMoves.length === 0 || !sourceFens) return;
 
     let cancelled = false;
+    let completed = false;
     replayAnalyzedRef.current = true;
 
     const analyzeReplay = async () => {
@@ -811,7 +860,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       forceDeepNodesRef.current = undefined;
 
       const result = await stockfish.analyzeGameSequence({
-        initialFen: replayGame.initialFen,
+        initialFen: activeReplayGame.initialFen,
         moves: sourceMoves,
         historyFens: sourceFens,
         nodesPerPosition,
@@ -834,6 +883,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       });
 
       if (cancelled) return;
+      completed = true;
 
       const { engineDepth, whiteAccuracy: nextWhiteAcc, blackAccuracy: nextBlackAcc, moves: updated } =
         result;
@@ -852,11 +902,14 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
       }
 
       if (getAuthToken()) {
-        saveGameAnalysisApi(replayGame.id, {
-          engineDepth,
-          whiteAccuracy: nextWhiteAcc,
-          blackAccuracy: nextBlackAcc,
-          moveEvaluations: updated,
+        saveGameAnalysisMutateAsync({
+          gameId: activeReplayGame.id,
+          payload: {
+            engineDepth,
+            whiteAccuracy: nextWhiteAcc,
+            blackAccuracy: nextBlackAcc,
+            moveEvaluations: updated,
+          },
         }).catch(() => {
           // Ignore cache write failures for public/shared replays
         });
@@ -867,8 +920,17 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
 
     return () => {
       cancelled = true;
+      if (!completed) {
+        replayAnalyzedRef.current = false;
+      }
     };
-  }, [isReplayMode, replayGame, isAnalysisOn, initialReplayState, analysisRunNonce]);
+  }, [
+    isReplayMode,
+    replayGameId,
+    isAnalysisOn,
+    analysisRunNonce,
+    saveGameAnalysisMutateAsync,
+  ]);
 
   // Check if moving from -> to is a legal pawn promotion
   const isPromotionMove = useCallback(
