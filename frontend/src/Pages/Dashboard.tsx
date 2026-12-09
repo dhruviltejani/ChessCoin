@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowRight,
@@ -33,6 +33,12 @@ import {
   type GameHistoryItem,
   type TimeClass,
 } from "../lib/gamesApi";
+import {
+  fetchPublicTournaments,
+  formatInr,
+  formatTimeClassLabel,
+  type TournamentItem,
+} from "../lib/tournamentsApi";
 
 // --- SUB-COMPONENTS FOR DASHBOARD ---
 
@@ -306,8 +312,12 @@ export const Dashboard = () => {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [dashboardStats, setDashboardStats] = useState<DashboardStatsResponse | null>(null);
   const [statsLoaded, setStatsLoaded] = useState<boolean>(false);
+  const [tournaments, setTournaments] = useState<TournamentItem[]>([]);
+  const [tournamentsLoaded, setTournamentsLoaded] = useState<boolean>(false);
+  const [tournamentsError, setTournamentsError] = useState<string | null>(null);
 
   const isLoadingStats = isAuthenticated && !statsLoaded;
+  const isLoadingTournaments = !tournamentsLoaded;
   const ratings = dashboardStats?.ratings ?? null;
   const summary = dashboardStats?.summary ?? null;
 
@@ -330,6 +340,66 @@ export const Dashboard = () => {
       cancelled = true;
     };
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchPublicTournaments()
+      .then((list) => {
+        if (!cancelled) {
+          setTournaments(list);
+          setTournamentsError(null);
+          setTournamentsLoaded(true);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setTournamentsError(
+            err instanceof Error ? err.message : "Failed to load tournaments"
+          );
+          setTournamentsLoaded(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
+
+  const liveTournaments = useMemo(
+    () => tournaments.filter((t) => t.status === "live"),
+    [tournaments]
+  );
+  const upcomingTournaments = useMemo(
+    () => tournaments.filter((t) => t.status === "upcoming"),
+    [tournaments]
+  );
+  const completedTournaments = useMemo(
+    () => tournaments.filter((t) => t.status === "completed"),
+    [tournaments]
+  );
+  const activeTournaments = useMemo(
+    () => [...liveTournaments, ...upcomingTournaments],
+    [liveTournaments, upcomingTournaments]
+  );
+  const enrolledTournaments = useMemo(
+    () => tournaments.filter((t) => Boolean(t.isRegistered)),
+    [tournaments]
+  );
+  const totalActivePrizePool = useMemo(
+    () => activeTournaments.reduce((acc, t) => acc + t.prizePool, 0),
+    [activeTournaments]
+  );
+  const totalTournamentPlayers = useMemo(
+    () => activeTournaments.reduce((acc, t) => acc + t.registeredPlayers, 0),
+    [activeTournaments]
+  );
+  const previewTournaments = useMemo(
+    () =>
+      (activeTournaments.length > 0
+        ? activeTournaments
+        : completedTournaments
+      ).slice(0, 3),
+    [activeTournaments, completedTournaments]
+  );
   const historyFilterKey = `${selectedMonth}|${selectedTimeClass}`;
   const isLoadingHistory = isAuthenticated && loadedFilterKey !== historyFilterKey;
 
@@ -424,6 +494,17 @@ export const Dashboard = () => {
     if (!Number.isFinite(baseSec) || baseSec <= 0) return tc;
     const mins = Math.round(baseSec / 60);
     return `${mins}+${incRaw ?? "0"}`;
+  };
+
+  const formatTournamentStart = (iso: string): string => {
+    const date = new Date(iso);
+    if (Number.isNaN(date.valueOf())) return "Scheduled";
+    return date.toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
   };
 
   const formatRelativeTime = (iso: string): string => {
@@ -740,7 +821,7 @@ export const Dashboard = () => {
                         </h2>
                       </div>
                       <p className="text-xs text-zinc-400 mt-0.5">
-                        Compete for crypto and coin pools, climb international rankings.
+                        Compete in live and upcoming ChessCoin tournaments and track prize pools.
                       </p>
                     </div>
                     <button
@@ -748,115 +829,131 @@ export const Dashboard = () => {
                       onClick={() => handleNavigateTab("tournaments")}
                       className="text-xs font-semibold text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer transition self-start sm:self-auto"
                     >
-                      <span>Browse All (14)</span>
+                      <span>Browse All ({activeTournaments.length})</span>
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                    {/* Tournament 1: Blitz Arena */}
-                    <div className="rounded-2xl bg-[#0c101a]/90 border border-zinc-800/80 p-4 flex flex-col justify-between shadow-lg">
-                      <div>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/15 border border-red-500/30 text-red-400">
-                            <span className="h-1.5 w-1.5 rounded-full bg-red-400 animate-pulse" />
-                            LIVE NOW
-                          </span>
-                          <span className="text-[11px] text-zinc-400">214 Players</span>
-                        </div>
-                        <h3 className="text-base font-bold text-white tracking-wide mt-2.5">
-                          BLITZ ARENA
-                        </h3>
-                        <p className="text-xs text-zinc-400 mt-0.5">
-                          Swiss system • 9 Rounds • 3+0 Blitz
-                        </p>
-                        <div className="mt-3 text-xs">
-                          <span className="text-zinc-400">Prize Pool </span>
-                          <span className="font-bold text-amber-400">25,000 Coins</span>
-                        </div>
-                        <div className="mt-2 flex items-center justify-between text-xs text-zinc-400 pt-2 border-t border-zinc-800/60">
-                          <span>
-                            Your Rank: <strong className="text-white">#18</strong>
-                          </span>
-                          <span className="font-semibold text-amber-400">842 pts (68%)</span>
-                        </div>
-                      </div>
+                  {isLoadingTournaments ? (
+                    <div className="rounded-2xl bg-[#0c101a]/90 border border-zinc-800/80 p-8 flex items-center justify-center gap-2 text-xs text-zinc-400 shadow-lg">
+                      <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                      <span>Loading live tournaments...</span>
+                    </div>
+                  ) : tournamentsError ? (
+                    <div className="rounded-2xl bg-[#0c101a]/90 border border-rose-500/30 p-5 flex items-center justify-between gap-3 text-xs text-rose-400 shadow-lg">
+                      <span>{tournamentsError}</span>
                       <button
                         type="button"
                         onClick={() => handleNavigateTab("tournaments")}
-                        className="mt-4 w-full bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 font-bold text-xs py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 shadow-md shadow-cyan-500/20 active:scale-[0.98] transition cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg border border-zinc-700/80 bg-zinc-800/50 text-zinc-200 hover:text-white font-semibold shrink-0 cursor-pointer"
                       >
-                        <span>ENTER ARENA</span>
-                        <ArrowRight className="h-3.5 w-3.5" />
+                        Open Tournaments
                       </button>
                     </div>
+                  ) : previewTournaments.length === 0 ? (
+                    <div className="rounded-2xl bg-[#0c101a]/90 border border-zinc-800/80 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+                      <p className="text-xs text-zinc-400">
+                        No tournaments are currently scheduled. Check the tournament lobby for updates.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => handleNavigateTab("tournaments")}
+                        className="px-4 py-2 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs font-bold shrink-0 self-start sm:self-auto cursor-pointer"
+                      >
+                        Browse Tournaments
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                      {previewTournaments.map((t) => {
+                        const isLive = t.status === "live";
+                        const isCompleted = t.status === "completed";
+                        return (
+                          <div
+                            key={t.id}
+                            className="rounded-2xl bg-[#0c101a]/90 border border-zinc-800/80 p-4 flex flex-col justify-between shadow-lg"
+                          >
+                            <div>
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                {isLive ? (
+                                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/15 border border-red-500/30 text-red-400">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-red-400 animate-pulse" />
+                                    LIVE NOW
+                                  </span>
+                                ) : isCompleted ? (
+                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-zinc-800/80 text-zinc-400 uppercase tracking-wider">
+                                    COMPLETED
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-zinc-800 text-zinc-300 uppercase tracking-wider">
+                                    UPCOMING
+                                  </span>
+                                )}
+                                <span className="text-[11px] text-zinc-400 tabular-nums">
+                                  {t.registeredPlayers} / {t.maxPlayers}{" "}
+                                  {isLive ? "Players" : "Registered"}
+                                </span>
+                              </div>
 
-                    {/* Tournament 2: Rapid Masters */}
-                    <div className="rounded-2xl bg-[#0c101a]/90 border border-zinc-800/80 p-4 flex flex-col justify-between shadow-lg">
-                      <div>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-zinc-800 text-zinc-300 uppercase tracking-wider">
-                            UPCOMING
-                          </span>
-                          <span className="text-[11px] text-zinc-400">72 / 128 Registered</span>
-                        </div>
-                        <h3 className="text-base font-bold text-white tracking-wide mt-2.5">
-                          RAPID MASTERS
-                        </h3>
-                        <p className="text-xs text-zinc-400 mt-0.5">
-                          Knockout format • 10+5 Rapid
-                        </p>
-                        <div className="mt-3 text-xs">
-                          <span className="text-zinc-400">Prize Pool </span>
-                          <span className="font-bold text-amber-400">50,000 Coins</span>
-                        </div>
-                        <div className="mt-2 text-xs text-zinc-400 pt-2 border-t border-zinc-800/60">
-                          Starts Today, 8:00 PM UTC
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleNavigateTab("tournaments")}
-                        className="mt-4 w-full border border-zinc-700/80 bg-zinc-800/40 hover:bg-zinc-800 text-zinc-300 hover:text-white text-xs font-semibold py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        <span>VIEW DETAILS</span>
-                      </button>
-                    </div>
+                              <h3 className="text-base font-bold text-white tracking-wide mt-2.5 line-clamp-1">
+                                {t.name}
+                              </h3>
+                              <p className="text-xs text-zinc-400 mt-0.5">
+                                {t.format} • {t.timeControl}{" "}
+                                {formatTimeClassLabel(t.timeClass)}
+                              </p>
 
-                    {/* Tournament 3: Classical Cup */}
-                    <div className="rounded-2xl bg-[#0c101a]/90 border border-zinc-800/80 p-4 flex flex-col justify-between shadow-lg">
-                      <div>
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-zinc-800 text-zinc-300 uppercase tracking-wider">
-                            UPCOMING
-                          </span>
-                          <span className="text-[11px] text-zinc-400">48 / 100 Registered</span>
-                        </div>
-                        <h3 className="text-base font-bold text-white tracking-wide mt-2.5">
-                          CLASSICAL CUP
-                        </h3>
-                        <p className="text-xs text-zinc-400 mt-0.5">
-                          Round Robin • 30+0 Classical
-                        </p>
-                        <div className="mt-3 text-xs">
-                          <span className="text-zinc-400">Prize Pool </span>
-                          <span className="font-bold text-amber-400">75,000 Coins</span>
-                        </div>
-                        <div className="mt-2 text-xs text-zinc-400 pt-2 border-t border-zinc-800/60">
-                          Starts Tomorrow, 14:00 UTC
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleNavigateTab("tournaments")}
-                        className="mt-4 w-full border border-zinc-700/80 bg-zinc-800/40 hover:bg-zinc-800 text-zinc-300 hover:text-white text-xs font-semibold py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        <span>VIEW DETAILS</span>
-                      </button>
+                              <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+                                <div>
+                                  <span className="text-zinc-400">Prize Pool </span>
+                                  <span className="font-bold text-amber-400 tabular-nums">
+                                    {formatInr(t.prizePool)}
+                                  </span>
+                                </div>
+                                {t.isRegistered && (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 border border-emerald-500/30 text-emerald-400">
+                                    Registered ✓
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="mt-2 flex items-center justify-between gap-2 text-xs text-zinc-400 pt-2 border-t border-zinc-800/60">
+                                <span>
+                                  {isLive ? "Started" : isCompleted ? "Played" : "Starts"}{" "}
+                                  {formatTournamentStart(t.startsAt)}
+                                </span>
+                                <span className="font-semibold text-zinc-200 tabular-nums">
+                                  {t.entryFee === 0 ? "Free" : formatInr(t.entryFee)}
+                                </span>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleNavigateTab("tournaments")}
+                              className={
+                                isLive
+                                  ? "mt-4 w-full bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 font-bold text-xs py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 shadow-md shadow-cyan-500/20 active:scale-[0.98] transition cursor-pointer"
+                                  : "mt-4 w-full border border-zinc-700/80 bg-zinc-800/40 hover:bg-zinc-800 text-zinc-300 hover:text-white text-xs font-semibold py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer"
+                              }
+                            >
+                              {isLive ? (
+                                <>
+                                  <span>{t.isRegistered ? "VIEW ARENA" : "ENTER ARENA"}</span>
+                                  <ArrowRight className="h-3.5 w-3.5" />
+                                </>
+                              ) : (
+                                <>
+                                  <Eye className="h-3.5 w-3.5" />
+                                  <span>VIEW DETAILS</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
-                  </div>
+                  )}
                 </section>
 
                 {/* 4. GAME HISTORY SECTION */}
@@ -1229,42 +1326,76 @@ export const Dashboard = () => {
 
                 {/* 2. TOURNAMENT STATS CARD */}
                 <div className="rounded-2xl sm:rounded-3xl bg-[#0c101a]/95 border border-zinc-800/80 p-5 shadow-xl space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-xs sm:text-sm font-bold tracking-wider text-white uppercase">
-                      TOURNAMENT STATS
-                    </h2>
-                    <Trophy className="h-4 w-4 text-amber-400" />
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Trophy className="h-4 w-4 text-amber-400" />
+                      <h2 className="text-xs sm:text-sm font-bold tracking-wider text-white uppercase">
+                        TOURNAMENT STATS
+                      </h2>
+                    </div>
+                    {isLoadingTournaments && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-y-3 gap-x-4">
-                    <div>
-                      <span className="text-xs text-zinc-400 block">Played</span>
-                      <span className="text-base font-bold text-white mt-0.5 block">24</span>
+                  {tournamentsError ? (
+                    <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 p-3 text-xs text-rose-400">
+                      {tournamentsError}
                     </div>
-                    <div>
-                      <span className="text-xs text-zinc-400 block">Wins</span>
-                      <span className="text-base font-bold text-emerald-400 mt-0.5 block">3</span>
-                    </div>
-                    <div>
-                      <span className="text-xs text-zinc-400 block">Top 3</span>
-                      <span className="text-base font-bold text-white mt-0.5 block">8</span>
-                    </div>
-                    <div>
-                      <span className="text-xs text-zinc-400 block">Best</span>
-                      <span className="text-base font-bold text-amber-400 mt-0.5 block">#1</span>
-                    </div>
-                  </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 gap-y-3 gap-x-4">
+                        <div>
+                          <span className="text-xs text-zinc-400 block">Open Events</span>
+                          <span className="text-base font-bold text-white mt-0.5 block tabular-nums">
+                            {activeTournaments.length}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-xs text-zinc-400 block">Live Now</span>
+                          <span className="text-base font-bold text-emerald-400 mt-0.5 block tabular-nums">
+                            {liveTournaments.length}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-xs text-zinc-400 block">Your Enrolled</span>
+                          <span className="text-base font-bold text-cyan-400 mt-0.5 block tabular-nums">
+                            {enrolledTournaments.length}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-xs text-zinc-400 block">Completed</span>
+                          <span className="text-base font-bold text-white mt-0.5 block tabular-nums">
+                            {completedTournaments.length}
+                          </span>
+                        </div>
+                      </div>
 
-                  <div className="pt-3 border-t border-zinc-800/80 space-y-2 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="text-zinc-400">Win Rate</span>
-                      <span className="font-bold text-emerald-400">48%</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-zinc-400">Coins Earned</span>
-                      <span className="font-bold text-amber-400">42,500 CHESS</span>
-                    </div>
-                  </div>
+                      <div className="pt-3 border-t border-zinc-800/80 space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="text-zinc-400">Players Enrolled</span>
+                          <span className="font-bold text-emerald-400 tabular-nums">
+                            {totalTournamentPlayers.toLocaleString("en-IN")}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-zinc-400">Active Prize Pools</span>
+                          <span className="font-bold text-amber-400 tabular-nums">
+                            {formatInr(totalActivePrizePool)}
+                          </span>
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleNavigateTab("tournaments")}
+                    className="w-full py-2 px-3 rounded-xl border border-zinc-700/80 bg-zinc-800/40 hover:bg-zinc-800 text-xs font-bold text-zinc-300 hover:text-white flex items-center justify-center gap-1 transition cursor-pointer"
+                  >
+                    <span>VIEW TOURNAMENTS</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
                 </div>
 
                 {/* 3. WIN RATIO & MOMENTUM CARD */}
