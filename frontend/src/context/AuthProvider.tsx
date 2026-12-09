@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { apiFetch } from "../lib/api";
+import { queryClient } from "../lib/queryClient";
 import {
   clearAuthSession,
   getAuthSession,
@@ -38,6 +39,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       if (!next) {
         setVerifiedToken(null);
+        queryClient.clear();
       }
     };
 
@@ -72,6 +74,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         if (res.status === 401 || res.status === 403 || res.status === 404) {
           clearAuthSession();
+          queryClient.clear();
           setSession(null);
           setVerifiedToken(null);
           return;
@@ -91,6 +94,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [activeToken, verifiedToken]);
 
   const loginWithSession = useCallback((token: string, user: StoredUser) => {
+    queryClient.clear();
     setVerifiedToken(token);
     saveAuthSession(token, user);
     setSession({ token, user });
@@ -98,6 +102,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = useCallback(() => {
     clearAuthSession();
+    queryClient.clear();
     setSession(null);
     setVerifiedToken(null);
   }, []);
@@ -123,6 +128,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (res.status === 401 || res.status === 403 || res.status === 404) {
         clearAuthSession();
+        queryClient.clear();
         setSession(null);
         setVerifiedToken(null);
         return null;

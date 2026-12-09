@@ -1,0 +1,30 @@
+import { QueryClient } from "@tanstack/react-query";
+
+export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 60_000,
+      gcTime: 10 * 60_000,
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
+
+export const queryKeys = {
+  dashboardStats: (userId: string) => ["dashboardStats", userId] as const,
+  gameHistory: (
+    userId: string,
+    filters: { month?: string; timeClass?: string; limit?: number }
+  ) => ["gameHistory", userId, filters] as const,
+  tournaments: (viewerKey: string) => ["tournaments", viewerKey] as const,
+  adminTournaments: () => ["adminTournaments"] as const,
+  myRatings: (userId: string) => ["myRatings", userId] as const,
+  activePvpGame: (userId: string) => ["activePvpGame", userId] as const,
+  livePvpGame: (gameId: string) => ["livePvpGame", gameId] as const,
+  gameDetail: (gameId: string) => ["gameDetail", gameId] as const,
+  explorerPosition: (fen: string) => ["explorerPosition", fen] as const,
+  playerArchives: (handle: string) => ["playerArchives", handle] as const,
+  playerMonthlyArchive: (handle: string, year: string, month: string) =>
+    ["playerMonthlyArchive", handle, year, month] as const,
+};

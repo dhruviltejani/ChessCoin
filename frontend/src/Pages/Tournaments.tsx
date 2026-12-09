@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   BarChart2,
@@ -28,6 +29,13 @@ import {
   type TournamentItem,
   type TournamentTimeClass,
 } from "../lib/tournamentsApi";
+import {
+  applyTournamentChangeToCaches,
+  broadcastTournamentChange,
+  invalidateTournamentCaches,
+  TOURNAMENT_QUERY_OPTIONS,
+} from "../lib/tournamentCache";
+import { queryKeys } from "../lib/queryClient";
 
 function formatDateTime(iso: string): string {
   const date = new Date(iso);
@@ -78,6 +86,7 @@ function sortTournaments(
 export const Tournaments: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [activeFilter, setActiveFilter] = useState<
     "all" | "live" | "upcoming" | "high-stakes"
@@ -85,12 +94,7 @@ export const Tournaments: React.FC = () => {
   const [sortBy, setSortBy] = useState<"start-time" | "prize" | "entry">("start-time");
   const [sortDropdownOpen, setSortDropdownOpen] = useState(false);
 
-  const [tournaments, setTournaments] = useState<TournamentItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [reloadTick, setReloadTick] = useState(0);
   const [notification, setNotification] = useState<string | null>(null);
-  const [submittingAction, setSubmittingAction] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [activeModal, setActiveModal] = useState<{
@@ -98,36 +102,78 @@ export const Tournaments: React.FC = () => {
     tournament?: TournamentItem;
   }>({ type: null });
 
-  const { player } = useCurrentPlayer(location.state);
-  const { displayName, user } = player;
+  const { player, isAuthenticated } = useCurrentPlayer(location.state);
+  const { userId, displayName, user } = player;
 
-  // Fetch tournaments from PostgreSQL `tournaments` table
-  useEffect(() => {
-    let cancelled = false;
-    fetchPublicTournaments()
-      .then((list) => {
-        if (!cancelled) {
-          setTournaments(list);
-          setLoadError(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setLoadError(
-            err instanceof Error ? err.message : "Failed to load tournaments."
-          );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
+  const tournamentsQueryKey = queryKeys.tournaments(
+    isAuthenticated ? userId || "auth" : "guest"
+  );
 
-    return () => {
-      cancelled = true;
-    };
-  }, [reloadTick]);
+  // Fetch tournaments from PostgreSQL `tournaments` table (cached & shared with Dashboard)
+  const tournamentsQuery = useQuery({
+    queryKey: tournamentsQueryKey,
+    queryFn: fetchPublicTournaments,
+    ...TOURNAMENT_QUERY_OPTIONS,
+  });
+
+  const tournaments = useMemo(
+    () => tournamentsQuery.data ?? [],
+    [tournamentsQuery.data]
+  );
+  const loading = tournamentsQuery.isPending;
+  const loadError = tournamentsQuery.isError
+    ? tournamentsQuery.error instanceof Error
+      ? tournamentsQuery.error.message
+      : "Failed to load tournaments."
+    : null;
+
+  const updateCachedTournament = (
+    action: "registered" | "withdrawn",
+    updated: TournamentItem
+  ) => {
+    applyTournamentChangeToCaches(
+      queryClient,
+      { action, tournamentId: updated.id, tournament: updated },
+      { preserveIsRegistered: false }
+    );
+    broadcastTournamentChange({
+      action,
+      tournamentId: updated.id,
+      registeredPlayers: updated.registeredPlayers,
+    });
+    invalidateTournamentCaches(queryClient, { admin: true, public: false });
+  };
+
+  const registerMutation = useMutation({
+    mutationFn: (tournamentId: string) => registerForTournament(tournamentId),
+    onSuccess: (res) => {
+      updateCachedTournament("registered", res.tournament);
+      setNotification(res.message);
+      setActiveModal({ type: null });
+    },
+    onError: (err) => {
+      setNotification(
+        err instanceof Error ? err.message : "Unable to register for tournament."
+      );
+      setActiveModal({ type: null });
+    },
+  });
+
+  const withdrawMutation = useMutation({
+    mutationFn: (tournamentId: string) => withdrawFromTournament(tournamentId),
+    onSuccess: (res) => {
+      updateCachedTournament("withdrawn", res.tournament);
+      setNotification(res.message);
+      setActiveModal({ type: null });
+    },
+    onError: (err) => {
+      setNotification(
+        err instanceof Error ? err.message : "Unable to withdraw registration."
+      );
+    },
+  });
+
+  const submittingAction = registerMutation.isPending || withdrawMutation.isPending;
 
   // Real-time 1s clock tick for featured countdown
   useEffect(() => {
@@ -145,15 +191,7 @@ export const Tournaments: React.FC = () => {
   }, [notification]);
 
   const handleRetryLoad = () => {
-    setLoading(true);
-    setLoadError(null);
-    setReloadTick((prev) => prev + 1);
-  };
-
-  const replaceTournamentInState = (updated: TournamentItem) => {
-    setTournaments((prev) =>
-      prev.map((item) => (item.id === updated.id ? updated : item))
-    );
+    void tournamentsQuery.refetch();
   };
 
   const handleOpenRegister = (tournament: TournamentItem) => {
@@ -170,38 +208,13 @@ export const Tournaments: React.FC = () => {
 
   const confirmRegistration = async () => {
     const target = activeModal.tournament;
-    if (!target) return;
-
-    setSubmittingAction(true);
-    try {
-      const res = await registerForTournament(target.id);
-      replaceTournamentInState(res.tournament);
-      setNotification(res.message);
-      setActiveModal({ type: null });
-    } catch (err) {
-      setNotification(
-        err instanceof Error ? err.message : "Unable to register for tournament."
-      );
-      setActiveModal({ type: null });
-    } finally {
-      setSubmittingAction(false);
-    }
+    if (!target || submittingAction) return;
+    await registerMutation.mutateAsync(target.id).catch(() => undefined);
   };
 
   const handleWithdraw = async (tournament: TournamentItem) => {
-    setSubmittingAction(true);
-    try {
-      const res = await withdrawFromTournament(tournament.id);
-      replaceTournamentInState(res.tournament);
-      setNotification(res.message);
-      setActiveModal({ type: null });
-    } catch (err) {
-      setNotification(
-        err instanceof Error ? err.message : "Unable to withdraw registration."
-      );
-    } finally {
-      setSubmittingAction(false);
-    }
+    if (submittingAction) return;
+    await withdrawMutation.mutateAsync(tournament.id).catch(() => undefined);
   };
 
   const handleSidebarClick = (id: string) => {

@@ -15,6 +15,7 @@ import {
   unregisterPlayerFromTournament,
   updateTournament,
 } from "../services/tournamentService.js";
+import { publishTournamentUpdate } from "../realtime/tournamentEvents.js";
 
 function handleTournamentError(res: Response, error: unknown, fallbackMsg: string): void {
   if (error instanceof TournamentServiceError) {
@@ -83,6 +84,11 @@ export const createAdminTournament = async (
     }
 
     const tournament = await createTournament(parseResult.data, adminId);
+    publishTournamentUpdate({
+      action: "created",
+      tournamentId: tournament.id,
+      tournament,
+    });
     res.status(201).json({
       success: true,
       message: `Tournament "${tournament.name}" published successfully`,
@@ -109,6 +115,11 @@ export const updateAdminTournament = async (
     }
 
     const tournament = await updateTournament(String(req.params.id), parseResult.data);
+    publishTournamentUpdate({
+      action: "updated",
+      tournamentId: tournament.id,
+      tournament,
+    });
     res.status(200).json({
       success: true,
       message: `Tournament "${tournament.name}" updated`,
@@ -124,7 +135,12 @@ export const deleteAdminTournament = async (
   res: Response
 ): Promise<void> => {
   try {
-    await deleteTournament(String(req.params.id));
+    const deletedId = String(req.params.id);
+    await deleteTournament(deletedId);
+    publishTournamentUpdate({
+      action: "deleted",
+      tournamentId: deletedId,
+    });
     res.status(200).json({
       success: true,
       message: "Tournament deleted successfully",
@@ -171,6 +187,11 @@ export const enrollInTournament = async (
       String(req.params.id),
       req.auth.userId
     );
+    publishTournamentUpdate({
+      action: "registered",
+      tournamentId: tournament.id,
+      registeredPlayers: tournament.registeredPlayers,
+    });
     res.status(200).json({
       success: true,
       message: `Successfully registered for ${tournament.name}`,
@@ -202,6 +223,11 @@ export const withdrawFromTournament = async (
       String(req.params.id),
       req.auth.userId
     );
+    publishTournamentUpdate({
+      action: "withdrawn",
+      tournamentId: tournament.id,
+      registeredPlayers: tournament.registeredPlayers,
+    });
     res.status(200).json({
       success: true,
       message: `Withdrew registration from ${tournament.name}`,

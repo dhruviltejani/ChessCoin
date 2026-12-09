@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Chess, type Square } from "chess.js";
 import { Chessboard, defaultPieces } from "react-chessboard";
 import { decodeTCN } from "chess-tcn";
@@ -40,11 +41,11 @@ import {
   fetchMyRatings,
   joinChallengeGame,
   type GamePresenceSnapshot,
-  type PlayerRatingsMap,
   type PvpGameSnapshot,
 } from "../lib/pvpApi";
 import { usePvpSocket } from "../hooks/usePvpSocket";
 import { buildClientPgn, copyTextToClipboard, type ClientGameResult } from "../lib/pgn";
+import { queryKeys } from "../lib/queryClient";
 
 const TIME_PRESETS = [
   { tc: "60+0", label: "1+0", category: "Bullet", timeClass: "bullet" as const, Icon: Flame },
@@ -59,6 +60,7 @@ export const PvpPlayPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   const { player, token: authToken } = useCurrentPlayer(location.state);
   const { userId, user } = player;
@@ -66,23 +68,54 @@ export const PvpPlayPage: React.FC = () => {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [confirmResign, setConfirmResign] = useState(false);
 
-  // Lobby state
+  // Lobby state (ratings & active ongoing match cached via React Query)
   const initialTc = searchParams.get("tc") || "180+0";
   const [selectedTc, setSelectedTc] = useState(initialTc);
   const [rated, setRated] = useState(true);
-  const [ratings, setRatings] = useState<PlayerRatingsMap | null>(null);
-  const [activeOngoingGame, setActiveOngoingGame] = useState<PvpGameSnapshot | null>(null);
   const [isSearchingQueue, setIsSearchingQueue] = useState(false);
-  const [isCreatingChallenge, setIsCreatingChallenge] = useState(false);
   const [lobbyError, setLobbyError] = useState<string | null>(null);
+
+  const activeGameQueryKey = queryKeys.activePvpGame(userId || "anon");
+
+  const ratingsQuery = useQuery({
+    queryKey: queryKeys.myRatings(userId || "anon"),
+    queryFn: fetchMyRatings,
+    enabled: Boolean(authToken) && !gameId,
+  });
+
+  const activeGameQuery = useQuery({
+    queryKey: activeGameQueryKey,
+    queryFn: fetchActivePvpGame,
+    enabled: Boolean(authToken) && !gameId,
+    staleTime: 15_000,
+  });
+
+  const ratings = ratingsQuery.data ?? null;
+  const activeOngoingGame = authToken ? (activeGameQuery.data ?? null) : null;
 
   // Live Match state
   const [rawSnapshot, setRawSnapshot] = useState<PvpGameSnapshot | null>(null);
   const [gamePresence, setGamePresence] = useState<GamePresenceSnapshot | null>(null);
   const [opponentNotice, setOpponentNotice] = useState<string | null>(null);
-  const [matchError, setMatchError] = useState<string | null>(null);
+  const [socketMatchError, setSocketMatchError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [isJoiningChallenge, setIsJoiningChallenge] = useState(false);
+
+  const liveGameQuery = useQuery({
+    queryKey: queryKeys.livePvpGame(gameId ?? ""),
+    queryFn: () => fetchLivePvpGame(gameId!),
+    enabled: Boolean(gameId),
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+  });
+
+  const matchError =
+    socketMatchError ||
+    (gameId && liveGameQuery.isError
+      ? liveGameQuery.error instanceof Error
+        ? liveGameQuery.error.message
+        : "Failed to load match"
+      : null);
+  const setMatchError = setSocketMatchError;
 
   const snapshot = gameId && rawSnapshot?.gameId === gameId ? rawSnapshot : null;
   const activePresence =
@@ -162,6 +195,7 @@ export const PvpPlayPage: React.FC = () => {
       updateSyncedSequenceRef.current(nextSnap.sequenceNo);
 
       setRawSnapshot(nextSnap);
+      queryClient.setQueryData(queryKeys.livePvpGame(nextSnap.gameId), nextSnap);
       setDisplayClocks({
         white:
           nextSnap.status === "active" && nextSnap.sequenceNo > 0 && nextSnap.turn === "w"
@@ -189,6 +223,13 @@ export const PvpPlayPage: React.FC = () => {
       if (nextSnap.status === "completed" && prevStatus !== "completed") {
         setShowGameOverModal(true);
         chessSound.playDraw();
+        void queryClient.invalidateQueries({ queryKey: ["myRatings"] });
+        void queryClient.invalidateQueries({ queryKey: ["dashboardStats"] });
+        void queryClient.invalidateQueries({ queryKey: ["gameHistory"] });
+        void queryClient.invalidateQueries({ queryKey: ["explorerPosition"] });
+        void queryClient.invalidateQueries({ queryKey: ["playerArchives"] });
+        void queryClient.invalidateQueries({ queryKey: ["playerMonthlyArchive"] });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.gameDetail(nextSnap.gameId) });
       } else if (source === "move" && nextSnap.sequenceNo > prevSeq) {
         const chess = new Chess(nextSnap.fen);
         if (chess.inCheck()) {
@@ -198,7 +239,7 @@ export const PvpPlayPage: React.FC = () => {
         }
       }
     },
-    [userId]
+    [userId, queryClient]
   );
 
   const {
@@ -224,19 +265,22 @@ export const PvpPlayPage: React.FC = () => {
     },
     onMatchFound: (snap) => {
       setIsSearchingQueue(false);
-      setActiveOngoingGame(snap);
       setShowGameOverModal(false);
+      queryClient.setQueryData(activeGameQueryKey, snap);
+      queryClient.setQueryData(queryKeys.livePvpGame(snap.gameId), snap);
       applyIncomingSnapshot(snap, "snapshot");
       navigate(`/pvp/${snap.gameId}`, { state: location.state });
     },
     onActiveGame: (snap) => {
-      setActiveOngoingGame(snap);
+      queryClient.setQueryData(activeGameQueryKey, snap);
       if (gameId && snap.gameId === gameId) {
         applyIncomingSnapshot(snap, "snapshot");
       }
     },
     onActiveGameCleared: (clearedGameId) => {
-      setActiveOngoingGame((prev) => (prev?.gameId === clearedGameId ? null : prev));
+      queryClient.setQueryData<PvpGameSnapshot | null>(activeGameQueryKey, (prev) =>
+        prev?.gameId === clearedGameId ? null : prev
+      );
     },
     onQueueJoined: () => {
       setIsSearchingQueue(true);
@@ -274,42 +318,11 @@ export const PvpPlayPage: React.FC = () => {
     updateSyncedSequenceRef.current = updateSyncedSequence;
   }, [updateSyncedSequence]);
 
-  // Load lobby ratings & active match if user is signed in
+  // Sync initial or refetched REST game snapshot into live board state
   useEffect(() => {
-    if (!authToken || gameId) return;
-    let cancelled = false;
-    Promise.all([
-      fetchMyRatings().catch(() => null),
-      fetchActivePvpGame().catch(() => null),
-    ]).then(([r, active]) => {
-      if (cancelled) return;
-      if (r) setRatings(r);
-      setActiveOngoingGame(active);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [authToken, gameId]);
-
-  // Load initial game snapshot via REST when entering /pvp/:gameId
-  useEffect(() => {
-    if (!gameId) return;
-    let cancelled = false;
-    fetchLivePvpGame(gameId)
-      .then((snap) => {
-        if (!cancelled) {
-          applyIncomingSnapshot(snap, "snapshot");
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setMatchError(err instanceof Error ? err.message : "Failed to load match");
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [gameId, applyIncomingSnapshot]);
+    if (!gameId || !liveGameQuery.data) return;
+    applyIncomingSnapshot(liveGameQuery.data, "snapshot");
+  }, [gameId, liveGameQuery.data, applyIncomingSnapshot]);
 
   // Smooth local clock interpolation anchored to monotonic performance.now() + RTT latency offset
   useEffect(() => {
@@ -447,7 +460,7 @@ export const PvpPlayPage: React.FC = () => {
   const sendMoveToServer = useCallback(
     (from: Square, to: Square, promotion?: "q" | "r" | "b" | "n") => {
       if (!snapshot || !isMyTurn) return false;
-      setMatchError(null);
+      setSocketMatchError(null);
       return sendMove({
         gameId: snapshot.gameId,
         expectedSequence: snapshot.sequenceNo,
@@ -601,26 +614,51 @@ export const PvpPlayPage: React.FC = () => {
     setIsSearchingQueue(false);
   };
 
+  const createChallengeMutation = useMutation({
+    mutationFn: createChallengeGame,
+    onMutate: () => {
+      setLobbyError(null);
+    },
+    onSuccess: (challenge) => {
+      setShowGameOverModal(false);
+      navigate(challenge.invitePath, { state: location.state });
+    },
+    onError: (err) => {
+      setLobbyError(err instanceof Error ? err.message : "Failed to create challenge");
+    },
+  });
+
+  const acceptChallengeMutation = useMutation({
+    mutationFn: joinChallengeGame,
+    onMutate: () => {
+      setMatchError(null);
+    },
+    onSuccess: (joined) => {
+      queryClient.setQueryData(activeGameQueryKey, joined);
+      applyIncomingSnapshot(joined, "snapshot");
+      syncCurrentGame(joined.gameId, false);
+    },
+    onError: (err) => {
+      setMatchError(err instanceof Error ? err.message : "Failed to accept challenge");
+    },
+  });
+
+  const isCreatingChallenge = createChallengeMutation.isPending;
+  const isJoiningChallenge = acceptChallengeMutation.isPending;
+
   const handleCreateChallenge = async () => {
     if (!authToken) {
       navigate("/signin");
       return;
     }
-    setIsCreatingChallenge(true);
-    setLobbyError(null);
-    try {
-      const challenge = await createChallengeGame({
+    if (createChallengeMutation.isPending) return;
+    await createChallengeMutation
+      .mutateAsync({
         timeControl: selectedTc,
         rated,
         preferredColor: "random",
-      });
-      setShowGameOverModal(false);
-      navigate(challenge.invitePath, { state: location.state });
-    } catch (err) {
-      setLobbyError(err instanceof Error ? err.message : "Failed to create challenge");
-    } finally {
-      setIsCreatingChallenge(false);
-    }
+      })
+      .catch(() => undefined);
   };
 
   const handleAcceptChallenge = async () => {
@@ -629,17 +667,8 @@ export const PvpPlayPage: React.FC = () => {
       navigate("/signin");
       return;
     }
-    setIsJoiningChallenge(true);
-    setMatchError(null);
-    try {
-      const joined = await joinChallengeGame(gameId);
-      applyIncomingSnapshot(joined, "snapshot");
-      syncCurrentGame(gameId, false);
-    } catch (err) {
-      setMatchError(err instanceof Error ? err.message : "Failed to accept challenge");
-    } finally {
-      setIsJoiningChallenge(false);
-    }
+    if (acceptChallengeMutation.isPending) return;
+    await acceptChallengeMutation.mutateAsync(gameId).catch(() => undefined);
   };
 
   const customSquareStyles = useMemo(() => {

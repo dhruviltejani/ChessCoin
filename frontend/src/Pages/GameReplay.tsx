@@ -1,15 +1,13 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, Copy, Loader2, Menu, X } from "lucide-react";
 import Sidebar from "../components/Sidebar/Sidebar";
 import ChessGameView from "../components/chess/ChessGameView";
 import { useCurrentPlayer } from "../hooks/useAuth";
-import {
-  copyGamePgn,
-  fetchGameDetail,
-  type GameDetailResponse,
-} from "../lib/gamesApi";
+import { copyGamePgn, fetchGameDetail } from "../lib/gamesApi";
 import { copyTextToClipboard, formatTerminationReason } from "../lib/pgn";
+import { queryKeys } from "../lib/queryClient";
 
 export const GameReplayPage = () => {
   const { id } = useParams<{ id: string }>();
@@ -18,43 +16,32 @@ export const GameReplayPage = () => {
 
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [isFocusMode, setIsFocusMode] = useState(false);
-  const [gameDetail, setGameDetail] = useState<GameDetailResponse | null>(null);
-  const [loadedGameId, setLoadedGameId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [pgnCopied, setPgnCopied] = useState(false);
   const [pgnCopyError, setPgnCopyError] = useState<string | null>(null);
 
   const { player } = useCurrentPlayer(location.state);
   const { displayName, user } = player;
 
-  const isLoading = Boolean(id) && loadedGameId !== id;
-  const effectiveError = !id ? "Missing game ID" : error;
+  const gameDetailQuery = useQuery({
+    queryKey: queryKeys.gameDetail(id ?? ""),
+    queryFn: () => fetchGameDetail(id!),
+    enabled: Boolean(id),
+    staleTime: 5 * 60_000,
+  });
 
-  useEffect(() => {
-    if (!id) return;
-
-    let cancelled = false;
-
-    fetchGameDetail(id)
-      .then((detail) => {
-        if (!cancelled) {
-          setError(null);
-          setGameDetail(detail);
-          setLoadedGameId(id);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setGameDetail(null);
-          setError(err instanceof Error ? err.message : "Failed to load game replay");
-          setLoadedGameId(id);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [id]);
+  const gameDetail = gameDetailQuery.data ?? null;
+  const isWaitingForServerAnalysis = Boolean(
+    gameDetail && !gameDetail.analysis && gameDetailQuery.isFetching
+  );
+  const isLoading =
+    Boolean(id) && (gameDetailQuery.isPending || isWaitingForServerAnalysis);
+  const effectiveError = !id
+    ? "Missing game ID"
+    : gameDetailQuery.isError
+    ? gameDetailQuery.error instanceof Error
+      ? gameDetailQuery.error.message
+      : "Failed to load game replay"
+    : null;
 
   const handleCopyGamePgn = async () => {
     if (!gameDetail) return;
