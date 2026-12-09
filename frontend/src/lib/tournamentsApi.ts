@@ -1,5 +1,4 @@
 import { apiFetch } from "./api";
-import type { StoredUser } from "./auth";
 
 export type TournamentFormat =
   | "Swiss System"
@@ -107,24 +106,6 @@ export function deriveClientTimeClass(timeControl: string): TournamentTimeClass 
   return "classical";
 }
 
-export async function loginTournamentAdmin(
-  email: string,
-  password: string
-): Promise<{ token: string; user: StoredUser; message?: string }> {
-  const res = await apiFetch("/api/auth/admin/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
-  });
-
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data?.success || !data?.token || !data?.user) {
-    throw new Error(data?.message || "Invalid tournament admin credentials. Access denied.");
-  }
-
-  return { token: data.token, user: data.user, message: data.message };
-}
-
 export async function fetchAdminTournaments(): Promise<TournamentItem[]> {
   const res = await apiFetch("/api/v1/admin/tournaments");
   const data = await res.json().catch(() => null);
@@ -204,5 +185,21 @@ export async function registerForTournament(
   return {
     tournament: data.tournament as TournamentItem,
     message: data.message || "Successfully registered!",
+  };
+}
+
+export async function withdrawFromTournament(
+  id: string
+): Promise<{ tournament: TournamentItem; message: string }> {
+  const res = await apiFetch(`/api/v1/tournaments/${encodeURIComponent(id)}/register`, {
+    method: "DELETE",
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success || !data?.tournament) {
+    throw new Error(data?.message || "Failed to withdraw from tournament");
+  }
+  return {
+    tournament: data.tournament as TournamentItem,
+    message: data.message || "Registration cancelled",
   };
 }

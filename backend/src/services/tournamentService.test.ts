@@ -150,10 +150,9 @@ describe("Tournament Admin authentication, authorization, and CRUD", () => {
     assert.equal(deriveTimeClass("30+15"), "classical");
   });
 
-  it("supports seeded list, create, update, player enrollment, and delete", async () => {
+  it("supports list, create, update, player enrollment, and delete", async () => {
     const initialList = await listAdminTournaments();
-    assert.ok(initialList.length >= 5);
-    assert.ok(initialList.some((t) => t.name === "Mumbai Midnight Blitz Open"));
+    assert.ok(Array.isArray(initialList));
 
     const auth = await authenticateTournamentAdmin("tejanidhruvil27@gmail.com", "Test@123");
     assert.equal(auth.ok, true);
@@ -238,15 +237,7 @@ describe("Tournament Admin authentication, authorization, and CRUD", () => {
       });
       assert.equal(playerRes.status, 403);
 
-      // 3. Regular player email on admin login -> 401
-      const badAdminLogin = await fetch(`${baseUrl}/api/auth/admin/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: testEmail, password: "Test@123" }),
-      });
-      assert.equal(badAdminLogin.status, 401);
-
-      // 4. Admin login via /api/auth/login with wrong password -> 401
+      // 3. Admin login via unified /api/auth/login with wrong password -> 401
       const wrongPassLogin = await fetch(`${baseUrl}/api/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -257,12 +248,12 @@ describe("Tournament Admin authentication, authorization, and CRUD", () => {
       });
       assert.equal(wrongPassLogin.status, 401);
 
-      // 5. Valid admin login via /api/auth/admin/login -> 200 + role tournament_admin
-      const adminLoginRes = await fetch(`${baseUrl}/api/auth/admin/login`, {
+      // 4. Valid admin login via unified /api/auth/login -> 200 + role tournament_admin
+      const adminLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          email: "tejanidhruvil27@gmail.com",
+          identifier: "tejanidhruvil27@gmail.com",
           password: "Test@123",
         }),
       });
@@ -308,7 +299,49 @@ describe("Tournament Admin authentication, authorization, and CRUD", () => {
       assert.equal(createdJson.tournament.prizePool, 9600);
       assert.equal(createdJson.tournament.timeClass, "blitz");
 
-      // 8. Update & Delete tournament over HTTP
+      // 8. Public /api/v1/tournaments shows created tournament and supports register + withdraw
+      const publicBefore = await fetch(`${baseUrl}/api/v1/tournaments`, {
+        headers: { Authorization: `Bearer ${playerToken}` },
+      });
+      assert.equal(publicBefore.status, 200);
+      const publicBeforeJson = (await publicBefore.json()) as {
+        tournaments: Array<{ id: string; isRegistered?: boolean; registeredPlayers: number }>;
+      };
+      const targetBefore = publicBeforeJson.tournaments.find(
+        (t) => t.id === createdJson.tournament.id
+      );
+      assert.ok(targetBefore);
+      assert.equal(targetBefore.isRegistered, false);
+
+      const enrollRes = await fetch(
+        `${baseUrl}/api/v1/tournaments/${createdJson.tournament.id}/register`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${playerToken}` },
+        }
+      );
+      assert.equal(enrollRes.status, 200);
+      const enrollJson = (await enrollRes.json()) as {
+        tournament: { registeredPlayers: number; isRegistered: boolean };
+      };
+      assert.equal(enrollJson.tournament.registeredPlayers, 1);
+      assert.equal(enrollJson.tournament.isRegistered, true);
+
+      const withdrawRes = await fetch(
+        `${baseUrl}/api/v1/tournaments/${createdJson.tournament.id}/register`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${playerToken}` },
+        }
+      );
+      assert.equal(withdrawRes.status, 200);
+      const withdrawJson = (await withdrawRes.json()) as {
+        tournament: { registeredPlayers: number; isRegistered: boolean };
+      };
+      assert.equal(withdrawJson.tournament.registeredPlayers, 0);
+      assert.equal(withdrawJson.tournament.isRegistered, false);
+
+      // 9. Update & Delete tournament over HTTP
       const updateRes = await fetch(
         `${baseUrl}/api/v1/admin/tournaments/${createdJson.tournament.id}`,
         {
@@ -335,7 +368,7 @@ describe("Tournament Admin authentication, authorization, and CRUD", () => {
       );
       assert.equal(deleteRes.status, 200);
 
-      // 9. Prevent signup / google oauth from hijacking admin email
+      // 10. Prevent signup / google oauth from hijacking admin email
       const signupReserved = await fetch(`${baseUrl}/api/auth/register`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

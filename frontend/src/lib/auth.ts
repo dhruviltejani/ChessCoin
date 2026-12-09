@@ -34,8 +34,6 @@ const AUTH_ONLY_PATHS = new Set([
   "/forgot-password",
   "/forget-password",
   "/complete-profile",
-  "/admin/signin",
-  "/admin/login",
 ]);
 
 function notifyAuthChange(): void {

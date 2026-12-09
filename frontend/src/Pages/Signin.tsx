@@ -443,14 +443,6 @@ const Signin = () => {
               Sign Up free
             </Link>
           </div>
-          <div className="mt-2 text-center text-[11px] text-zinc-500">
-            <Link
-              to="/admin/signin"
-              className="hover:text-cyan-400 transition underline-offset-4 hover:underline"
-            >
-              Tournament Admin Portal
-            </Link>
-          </div>
         </section>
       </div>
 

@@ -105,6 +105,11 @@ describe("Standardized Database Migrations (node-pg-migrate + legacy reconciliat
       assert.ok(tables.has(expected), `Expected table ${expected} to exist after up migrations`);
     }
 
+    const seededTournaments = await tempDbClient.query<{ count: string }>(
+      "SELECT COUNT(*)::text AS count FROM tournaments"
+    );
+    assert.equal(seededTournaments.rows[0]?.count, "5");
+
     // Roll back all 5 migrations cleanly
     const downResult = await nodePgMigrateRunner({
       dbClient: tempDbClient,

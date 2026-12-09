@@ -53,15 +53,6 @@ export const loginSchema = z.object({
   password: z.string().min(1, "Password is required"),
 });
 
-export const adminLoginSchema = z.object({
-  email: z
-    .string()
-    .trim()
-    .min(1, "Admin email is required")
-    .email("Please enter a valid admin email address"),
-  password: z.string().min(1, "Password is required"),
-});
-
 export const forgotPasswordSchema = z.object({
   email: z
     .string()
@@ -85,7 +76,6 @@ export const resetPasswordSchema = z.object({
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type GoogleAuthInput = z.infer<typeof googleAuthSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
-export type AdminLoginInput = z.infer<typeof adminLoginSchema>;
 export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
 export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
 

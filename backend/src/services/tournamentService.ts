@@ -123,7 +123,8 @@ export async function listAdminTournaments(): Promise<TournamentRecord[]> {
 }
 
 /**
- * List active/upcoming tournaments for players, flagging any the signed-in user joined.
+ * List non-cancelled tournaments for players (`live`, `upcoming`, `completed`),
+ * flagging any the signed-in user is enrolled in.
  */
 export async function listPublicTournaments(
   userId?: string | null
@@ -137,8 +138,11 @@ export async function listPublicTournaments(
          FROM tournaments t
          LEFT JOIN tournament_registrations tr
            ON tr.tournament_id = t.id AND tr.user_id = $1
-         WHERE t.status IN ('live', 'upcoming')
-         ORDER BY CASE WHEN t.status = 'live' THEN 0 ELSE 1 END, t.starts_at ASC`,
+         WHERE t.status IN ('live', 'upcoming', 'completed')
+         ORDER BY
+           CASE t.status WHEN 'live' THEN 0 WHEN 'upcoming' THEN 1 ELSE 2 END,
+           CASE WHEN t.status = 'completed' THEN t.starts_at END DESC,
+           t.starts_at ASC`,
         [userId]
       )
     : await query(
@@ -146,8 +150,11 @@ export async function listPublicTournaments(
                 max_players, registered_players, status, created_by_admin_id, created_at, updated_at,
                 false AS is_registered
          FROM tournaments
-         WHERE status IN ('live', 'upcoming')
-         ORDER BY CASE WHEN status = 'live' THEN 0 ELSE 1 END, starts_at ASC`
+         WHERE status IN ('live', 'upcoming', 'completed')
+         ORDER BY
+           CASE status WHEN 'live' THEN 0 WHEN 'upcoming' THEN 1 ELSE 2 END,
+           CASE WHEN status = 'completed' THEN starts_at END DESC,
+           starts_at ASC`
       );
 
   return (res.rows as DbTournamentRow[]).map(serializeTournament);
@@ -351,6 +358,70 @@ export async function registerPlayerForTournament(
        RETURNING id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
                  max_players, registered_players, status, created_by_admin_id, created_at, updated_at,
                  true AS is_registered`,
+      [tournamentId]
+    );
+
+    await client.query("COMMIT");
+    return serializeTournament(updatedRes.rows[0]);
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Withdraw an authenticated player's registration from an upcoming tournament atomically.
+ */
+export async function unregisterPlayerFromTournament(
+  tournamentId: string,
+  userId: string
+): Promise<TournamentRecord> {
+  assertValidUuid(tournamentId);
+  assertValidUuid(userId, "User ID");
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const tourneyRes = await client.query<DbTournamentRow>(
+      `SELECT id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
+              max_players, registered_players, status, created_by_admin_id, created_at, updated_at
+       FROM tournaments
+       WHERE id = $1
+       FOR UPDATE`,
+      [tournamentId]
+    );
+
+    const row = tourneyRes.rows[0];
+    if (!row) {
+      throw new TournamentServiceError(404, "Tournament not found");
+    }
+
+    if (row.status !== "upcoming") {
+      throw new TournamentServiceError(
+        400,
+        "Cannot withdraw from a tournament that has already started or ended"
+      );
+    }
+
+    const delRes = await client.query(
+      `DELETE FROM tournament_registrations WHERE tournament_id = $1 AND user_id = $2 RETURNING id`,
+      [tournamentId, userId]
+    );
+    if (delRes.rows.length === 0) {
+      throw new TournamentServiceError(404, "You are not registered for this tournament");
+    }
+
+    const updatedRes = await client.query<DbTournamentRow>(
+      `UPDATE tournaments
+       SET registered_players = GREATEST(0, registered_players - 1),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1
+       RETURNING id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
+                 max_players, registered_players, status, created_by_admin_id, created_at, updated_at,
+                 false AS is_registered`,
       [tournamentId]
     );
 
