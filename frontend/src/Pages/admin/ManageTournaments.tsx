@@ -677,6 +677,15 @@ export const ManageTournaments: React.FC = () => {
                 </div>
               </div>
 
+              {(editing.status === "cancelled" || confirmingDelete) &&
+                editing.registeredPlayers > 0 && (
+                  <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-300">
+                    {confirmingDelete
+                      ? `Deleting this tournament will automatically issue Stripe refunds for paid players among the ${editing.registeredPlayers} enrolled player(s).`
+                      : `Saving status as Cancelled will unenroll all ${editing.registeredPlayers} player(s) and automatically issue Stripe refunds for paid entries.`}
+                  </div>
+                )}
+
               <div className="pt-4 border-t border-zinc-800/80 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3">
                 {/* Delete controls */}
                 <div>

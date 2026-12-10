@@ -1,4 +1,5 @@
 import { pool, query } from "../config/db.js";
+import type { PoolClient } from "pg";
 import {
   deriveTimeClass,
   type CreateTournamentInput,
@@ -7,6 +8,10 @@ import {
   type TournamentTimeClass,
   type UpdateTournamentInput,
 } from "../schemas/tournamentSchema.js";
+import {
+  expireStripeCheckoutSession,
+  refundStripePaymentIntent,
+} from "./stripeService.js";
 
 export interface TournamentRecord {
   id: string;
@@ -26,7 +31,7 @@ export interface TournamentRecord {
   isRegistered?: boolean;
 }
 
-interface DbTournamentRow {
+export interface DbTournamentRow {
   id: string;
   name: string;
   format: TournamentFormat;
@@ -56,13 +61,13 @@ export class TournamentServiceError extends Error {
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function assertValidUuid(id: string, label = "Tournament ID"): void {
+export function assertValidUuid(id: string, label = "Tournament ID"): void {
   if (!UUID_REGEX.test(id)) {
     throw new TournamentServiceError(400, `Invalid ${label}`);
   }
 }
 
-function serializeTournament(row: DbTournamentRow): TournamentRecord {
+export function serializeTournament(row: DbTournamentRow): TournamentRecord {
   return {
     id: row.id,
     name: row.name,
@@ -228,85 +233,275 @@ export async function createTournament(
   return serializeTournament(res.rows[0] as DbTournamentRow);
 }
 
+export interface UpdateTournamentWithRefundsResult {
+  tournament: TournamentRecord;
+  refundedCount: number;
+}
+
+export interface DeleteTournamentResult {
+  refundedCount: number;
+}
+
+async function refundAndExpireTournamentPayments(
+  client: PoolClient,
+  tournamentId: string,
+  reasonText: string,
+  refundFn: typeof refundStripePaymentIntent
+): Promise<number> {
+  const paidRes = await client.query<{
+    id: string;
+    user_id: string;
+    stripe_payment_intent_id: string | null;
+  }>(
+    `SELECT id, user_id, stripe_payment_intent_id
+     FROM tournament_payments
+     WHERE tournament_id = $1 AND status = 'paid'
+     FOR UPDATE`,
+    [tournamentId]
+  );
+
+  let refundedCount = 0;
+  for (const payment of paidRes.rows) {
+    if (!payment.stripe_payment_intent_id) {
+      throw new TournamentServiceError(
+        502,
+        `Unable to locate Stripe payment intent for payment ${payment.id}`
+      );
+    }
+
+    const refund = await refundFn({
+      paymentIntentId: payment.stripe_payment_intent_id,
+      idempotencyKey: `tournament_cancel_refund_${payment.id}`,
+      reason: "requested_by_customer",
+      metadata: {
+        tournamentId,
+        userId: payment.user_id,
+        paymentId: payment.id,
+        trigger: "admin_tournament_cancelled",
+      },
+    });
+
+    await client.query(
+      `UPDATE tournament_payments
+       SET status = 'refunded',
+           stripe_refund_id = $1,
+           failure_reason = $2,
+           refunded_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $3`,
+      [refund.id, reasonText, payment.id]
+    );
+    refundedCount += 1;
+  }
+
+  const pendingRes = await client.query<{ id: string; stripe_session_id: string }>(
+    `SELECT id, stripe_session_id
+     FROM tournament_payments
+     WHERE tournament_id = $1 AND status = 'pending'
+     FOR UPDATE`,
+    [tournamentId]
+  );
+
+  for (const pending of pendingRes.rows) {
+    await expireStripeCheckoutSession(pending.stripe_session_id).catch(() => undefined);
+    await client.query(
+      `UPDATE tournament_payments
+       SET status = 'expired',
+           failure_reason = COALESCE(failure_reason, $1),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2`,
+      [reasonText, pending.id]
+    );
+  }
+
+  await client.query(`DELETE FROM tournament_registrations WHERE tournament_id = $1`, [
+    tournamentId,
+  ]);
+
+  return refundedCount;
+}
+
+/**
+ * Update an existing tournament from the Manage Tournaments table, automatically
+ * refunding all paid players via Stripe when transitioning status to "cancelled".
+ */
+export async function updateTournamentWithRefunds(
+  id: string,
+  input: UpdateTournamentInput,
+  options: { refundFn?: typeof refundStripePaymentIntent } = {}
+): Promise<UpdateTournamentWithRefundsResult> {
+  assertValidUuid(id);
+  const refundFn = options.refundFn ?? refundStripePaymentIntent;
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const existingRes = await client.query<DbTournamentRow>(
+      `SELECT id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
+              max_players, registered_players, status, created_by_admin_id, created_at, updated_at
+       FROM tournaments
+       WHERE id = $1
+       FOR UPDATE`,
+      [id]
+    );
+    const existingRow = existingRes.rows[0];
+    if (!existingRow) {
+      throw new TournamentServiceError(404, "Tournament not found");
+    }
+    const existing = serializeTournament(existingRow);
+
+    const nextName = input.name !== undefined ? input.name.trim() : existing.name;
+    const nextFormat = input.format ?? existing.format;
+    const nextTimeControl = input.timeControl ?? existing.timeControl;
+    const nextTimeClass = deriveTimeClass(nextTimeControl);
+    const nextStartsAt =
+      input.startsAt !== undefined || (input.startDate && input.startTime)
+        ? resolveStartsAtIso(input)
+        : existing.startsAt;
+    const nextEntryFee = input.entryFee ?? existing.entryFee;
+    const nextPrizePool = input.prizePool ?? existing.prizePool;
+    const nextMaxPlayers = input.maxPlayers ?? existing.maxPlayers;
+    const nextStatus = input.status ?? existing.status;
+
+    if (existing.status === "cancelled" && nextStatus !== "cancelled") {
+      throw new TournamentServiceError(
+        400,
+        "Cancelled tournaments cannot be reopened. Create a new tournament instead."
+      );
+    }
+
+    const isCancelling = existing.status !== "cancelled" && nextStatus === "cancelled";
+
+    if (!isCancelling && nextMaxPlayers < existing.registeredPlayers) {
+      throw new TournamentServiceError(
+        400,
+        `Max player capacity cannot be lower than enrolled players (${existing.registeredPlayers})`
+      );
+    }
+
+    let refundedCount = 0;
+    let nextRegisteredPlayers = existing.registeredPlayers;
+    if (isCancelling) {
+      refundedCount = await refundAndExpireTournamentPayments(
+        client,
+        id,
+        "Tournament cancelled by admin",
+        refundFn
+      );
+      nextRegisteredPlayers = 0;
+    }
+
+    const res = await client.query<DbTournamentRow>(
+      `UPDATE tournaments
+       SET name = $1,
+           format = $2,
+           time_control = $3,
+           time_class = $4,
+           starts_at = $5,
+           entry_fee = $6,
+           prize_pool = $7,
+           max_players = $8,
+           registered_players = $9,
+           status = $10,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $11
+       RETURNING id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
+                 max_players, registered_players, status, created_by_admin_id, created_at, updated_at`,
+      [
+        nextName,
+        nextFormat,
+        nextTimeControl,
+        nextTimeClass,
+        nextStartsAt,
+        nextEntryFee,
+        nextPrizePool,
+        nextMaxPlayers,
+        nextRegisteredPlayers,
+        nextStatus,
+        id,
+      ]
+    );
+
+    await client.query("COMMIT");
+    return {
+      tournament: serializeTournament(res.rows[0]),
+      refundedCount,
+    };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 /**
  * Update an existing tournament from the Manage Tournaments table.
  */
 export async function updateTournament(
   id: string,
-  input: UpdateTournamentInput
+  input: UpdateTournamentInput,
+  options: { refundFn?: typeof refundStripePaymentIntent } = {}
 ): Promise<TournamentRecord> {
-  assertValidUuid(id);
-  const existing = await getTournamentById(id);
-
-  const nextName = input.name !== undefined ? input.name.trim() : existing.name;
-  const nextFormat = input.format ?? existing.format;
-  const nextTimeControl = input.timeControl ?? existing.timeControl;
-  const nextTimeClass = deriveTimeClass(nextTimeControl);
-  const nextStartsAt =
-    input.startsAt !== undefined || (input.startDate && input.startTime)
-      ? resolveStartsAtIso(input)
-      : existing.startsAt;
-  const nextEntryFee = input.entryFee ?? existing.entryFee;
-  const nextPrizePool = input.prizePool ?? existing.prizePool;
-  const nextMaxPlayers = input.maxPlayers ?? existing.maxPlayers;
-  const nextStatus = input.status ?? existing.status;
-
-  if (nextMaxPlayers < existing.registeredPlayers) {
-    throw new TournamentServiceError(
-      400,
-      `Max player capacity cannot be lower than enrolled players (${existing.registeredPlayers})`
-    );
-  }
-
-  const res = await query(
-    `UPDATE tournaments
-     SET name = $1,
-         format = $2,
-         time_control = $3,
-         time_class = $4,
-         starts_at = $5,
-         entry_fee = $6,
-         prize_pool = $7,
-         max_players = $8,
-         status = $9,
-         updated_at = CURRENT_TIMESTAMP
-     WHERE id = $10
-     RETURNING id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
-               max_players, registered_players, status, created_by_admin_id, created_at, updated_at`,
-    [
-      nextName,
-      nextFormat,
-      nextTimeControl,
-      nextTimeClass,
-      nextStartsAt,
-      nextEntryFee,
-      nextPrizePool,
-      nextMaxPlayers,
-      nextStatus,
-      id,
-    ]
-  );
-
-  return serializeTournament(res.rows[0] as DbTournamentRow);
+  const { tournament } = await updateTournamentWithRefunds(id, input, options);
+  return tournament;
 }
 
 /**
- * Delete a tournament from PostgreSQL.
+ * Delete a tournament from PostgreSQL, automatically refunding all paid players via Stripe first.
  */
-export async function deleteTournament(id: string): Promise<void> {
+export async function deleteTournament(
+  id: string,
+  options: { refundFn?: typeof refundStripePaymentIntent } = {}
+): Promise<DeleteTournamentResult> {
   assertValidUuid(id);
-  const res = await query("DELETE FROM tournaments WHERE id = $1 RETURNING id", [id]);
-  if (res.rows.length === 0) {
-    throw new TournamentServiceError(404, "Tournament not found");
+  const refundFn = options.refundFn ?? refundStripePaymentIntent;
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const existingRes = await client.query<{ id: string }>(
+      `SELECT id FROM tournaments WHERE id = $1 FOR UPDATE`,
+      [id]
+    );
+    if (existingRes.rows.length === 0) {
+      throw new TournamentServiceError(404, "Tournament not found");
+    }
+
+    const refundedCount = await refundAndExpireTournamentPayments(
+      client,
+      id,
+      "Tournament deleted by admin",
+      refundFn
+    );
+
+    await client.query("DELETE FROM tournaments WHERE id = $1", [id]);
+    await client.query("COMMIT");
+    return { refundedCount };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
   }
+}
+
+export interface WithdrawTournamentResult {
+  tournament: TournamentRecord;
+  refunded: boolean;
+  refundId: string | null;
 }
 
 /**
  * Enroll an authenticated player into an upcoming/live tournament atomically.
+ * Paid tournaments require a verified paymentId from Stripe Checkout fulfillment.
  */
 export async function registerPlayerForTournament(
   tournamentId: string,
-  userId: string
+  userId: string,
+  options: { paymentId?: string | null } = {}
 ): Promise<TournamentRecord> {
   assertValidUuid(tournamentId);
   assertValidUuid(userId, "User ID");
@@ -333,6 +528,13 @@ export async function registerPlayerForTournament(
       throw new TournamentServiceError(400, "Registration is closed for this tournament");
     }
 
+    if (Number(row.entry_fee) > 0 && !options.paymentId) {
+      throw new TournamentServiceError(
+        402,
+        "Entry fee payment is required to register for this tournament"
+      );
+    }
+
     const existingReg = await client.query(
       `SELECT id FROM tournament_registrations WHERE tournament_id = $1 AND user_id = $2 LIMIT 1`,
       [tournamentId, userId]
@@ -346,8 +548,8 @@ export async function registerPlayerForTournament(
     }
 
     await client.query(
-      `INSERT INTO tournament_registrations (tournament_id, user_id) VALUES ($1, $2)`,
-      [tournamentId, userId]
+      `INSERT INTO tournament_registrations (tournament_id, user_id, payment_id) VALUES ($1, $2, $3)`,
+      [tournamentId, userId, options.paymentId ?? null]
     );
 
     const updatedRes = await client.query<DbTournamentRow>(
@@ -371,16 +573,88 @@ export async function registerPlayerForTournament(
   }
 }
 
+async function refundPaidRegistrationIfPresent(
+  client: PoolClient,
+  tournamentId: string,
+  userId: string,
+  paymentId: string | null,
+  refundFn: typeof refundStripePaymentIntent
+): Promise<{ refunded: boolean; refundId: string | null }> {
+  const paymentRes = paymentId
+    ? await client.query<{
+        id: string;
+        status: string;
+        stripe_payment_intent_id: string | null;
+      }>(
+        `SELECT id, status, stripe_payment_intent_id
+         FROM tournament_payments
+         WHERE id = $1
+         FOR UPDATE`,
+        [paymentId]
+      )
+    : await client.query<{
+        id: string;
+        status: string;
+        stripe_payment_intent_id: string | null;
+      }>(
+        `SELECT id, status, stripe_payment_intent_id
+         FROM tournament_payments
+         WHERE tournament_id = $1 AND user_id = $2 AND status = 'paid'
+         ORDER BY paid_at DESC NULLS LAST, created_at DESC
+         LIMIT 1
+         FOR UPDATE`,
+        [tournamentId, userId]
+      );
+
+  const paymentRow = paymentRes.rows[0];
+  if (!paymentRow || paymentRow.status !== "paid") {
+    return { refunded: false, refundId: null };
+  }
+
+  if (!paymentRow.stripe_payment_intent_id) {
+    throw new TournamentServiceError(
+      502,
+      "Unable to locate Stripe payment intent for automatic refund"
+    );
+  }
+
+  const refund = await refundFn({
+    paymentIntentId: paymentRow.stripe_payment_intent_id,
+    idempotencyKey: `withdraw_refund_${paymentRow.id}`,
+    reason: "requested_by_customer",
+    metadata: {
+      tournamentId,
+      userId,
+      paymentId: paymentRow.id,
+    },
+  });
+
+  await client.query(
+    `UPDATE tournament_payments
+     SET status = 'refunded',
+         stripe_refund_id = $1,
+         refunded_at = CURRENT_TIMESTAMP,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $2`,
+    [refund.id, paymentRow.id]
+  );
+
+  return { refunded: true, refundId: refund.id };
+}
+
 /**
- * Withdraw an authenticated player's registration from an upcoming tournament atomically.
+ * Withdraw an authenticated player's registration from an upcoming tournament atomically,
+ * automatically issuing a Stripe refund when the entry was paid.
  */
 export async function unregisterPlayerFromTournament(
   tournamentId: string,
-  userId: string
-): Promise<TournamentRecord> {
+  userId: string,
+  options: { refundFn?: typeof refundStripePaymentIntent } = {}
+): Promise<WithdrawTournamentResult> {
   assertValidUuid(tournamentId);
   assertValidUuid(userId, "User ID");
 
+  const refundFn = options.refundFn ?? refundStripePaymentIntent;
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -406,13 +680,27 @@ export async function unregisterPlayerFromTournament(
       );
     }
 
-    const delRes = await client.query(
-      `DELETE FROM tournament_registrations WHERE tournament_id = $1 AND user_id = $2 RETURNING id`,
+    const regRes = await client.query<{ id: string; payment_id: string | null }>(
+      `SELECT id, payment_id
+       FROM tournament_registrations
+       WHERE tournament_id = $1 AND user_id = $2
+       FOR UPDATE`,
       [tournamentId, userId]
     );
-    if (delRes.rows.length === 0) {
+    const regRow = regRes.rows[0];
+    if (!regRow) {
       throw new TournamentServiceError(404, "You are not registered for this tournament");
     }
+
+    const { refunded, refundId } = await refundPaidRegistrationIfPresent(
+      client,
+      tournamentId,
+      userId,
+      regRow.payment_id,
+      refundFn
+    );
+
+    await client.query(`DELETE FROM tournament_registrations WHERE id = $1`, [regRow.id]);
 
     const updatedRes = await client.query<DbTournamentRow>(
       `UPDATE tournaments
@@ -426,7 +714,11 @@ export async function unregisterPlayerFromTournament(
     );
 
     await client.query("COMMIT");
-    return serializeTournament(updatedRes.rows[0]);
+    return {
+      tournament: serializeTournament(updatedRes.rows[0]),
+      refunded,
+      refundId,
+    };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw err;

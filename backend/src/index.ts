@@ -13,6 +13,7 @@ import {
   adminTournamentRouter,
   publicTournamentRouter,
 } from "./routes/tournamentRoutes.js";
+import { handleStripeWebhook } from "./controllers/stripeWebhookController.js";
 import {
   initSocketServer,
   shutdownRealtimeStores,
@@ -63,6 +64,14 @@ app.use(
     credentials: true,
   })
 );
+
+// Stripe webhook MUST be mounted before express.json() so signature verification gets raw Buffer
+app.post(
+  "/api/v1/payments/stripe/webhook",
+  express.raw({ type: "application/json" }),
+  handleStripeWebhook
+);
+
 app.use(express.json({ limit: "2mb" }));
 
 // Run database migrations on startup (set AUTO_MIGRATE=false in production when migrating via CI/CD)

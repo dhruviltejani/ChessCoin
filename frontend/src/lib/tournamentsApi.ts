@@ -172,6 +172,68 @@ export async function fetchPublicTournaments(): Promise<TournamentItem[]> {
   return (data.tournaments ?? []) as TournamentItem[];
 }
 
+export interface TournamentCheckoutResponse {
+  checkoutUrl: string;
+  sessionId: string;
+  amountMinor: number;
+  currency: string;
+}
+
+export interface VerifyTournamentCheckoutResponse {
+  paymentStatus: string;
+  outcome:
+    | "enrolled"
+    | "already_paid"
+    | "refunded_duplicate"
+    | "refunded_full"
+    | "pending"
+    | "ignored";
+  tournament?: TournamentItem;
+  refundId?: string;
+}
+
+export async function createTournamentCheckout(
+  id: string
+): Promise<TournamentCheckoutResponse> {
+  const res = await apiFetch(`/api/v1/tournaments/${encodeURIComponent(id)}/checkout`, {
+    method: "POST",
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success || !data?.checkoutUrl) {
+    throw new Error(data?.message || "Failed to initiate Stripe checkout");
+  }
+  return {
+    checkoutUrl: data.checkoutUrl as string,
+    sessionId: data.sessionId as string,
+    amountMinor: Number(data.amountMinor ?? 0),
+    currency: String(data.currency ?? "inr"),
+  };
+}
+
+export async function cancelTournamentCheckout(id: string): Promise<void> {
+  await apiFetch(`/api/v1/tournaments/${encodeURIComponent(id)}/checkout/cancel`, {
+    method: "POST",
+  }).catch(() => undefined);
+}
+
+export async function verifyTournamentCheckoutSession(
+  sessionId: string
+): Promise<VerifyTournamentCheckoutResponse> {
+  const res = await apiFetch(
+    `/api/v1/tournaments/payments/session/${encodeURIComponent(sessionId)}`
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.message || "Failed to verify tournament payment");
+  }
+  return {
+    paymentStatus: String(data.paymentStatus ?? "unpaid"),
+    outcome: data.outcome,
+    tournament: data.tournament as TournamentItem | undefined,
+    refundId: data.refundId as string | undefined,
+  };
+}
+
 export async function registerForTournament(
   id: string
 ): Promise<{ tournament: TournamentItem; message: string }> {

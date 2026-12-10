@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  CreditCard,
   Eye,
   Loader2,
   Menu,
@@ -21,10 +22,13 @@ import {
 import Sidebar from "../components/Sidebar/Sidebar";
 import { useCurrentPlayer } from "../hooks/useAuth";
 import {
+  cancelTournamentCheckout,
+  createTournamentCheckout,
   fetchPublicTournaments,
   formatInr,
   formatTimeClassLabel,
   registerForTournament,
+  verifyTournamentCheckoutSession,
   withdrawFromTournament,
   type TournamentItem,
   type TournamentTimeClass,
@@ -86,7 +90,18 @@ function sortTournaments(
 export const Tournaments: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
+  const handledStripeSessionRef = useRef<string | null>(null);
+  const handledStripeCancelRef = useRef<string | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [activeFilter, setActiveFilter] = useState<
     "all" | "live" | "upcoming" | "high-stakes"
@@ -94,7 +109,18 @@ export const Tournaments: React.FC = () => {
   const [sortBy, setSortBy] = useState<"start-time" | "prize" | "entry">("start-time");
   const [sortDropdownOpen, setSortDropdownOpen] = useState(false);
 
-  const [notification, setNotification] = useState<string | null>(null);
+  const [notification, setNotification] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    const params = new URLSearchParams(window.location.search);
+    const paymentStatus = params.get("payment");
+    if (paymentStatus === "cancelled") {
+      return "Payment cancelled. No charge was made.";
+    }
+    if (paymentStatus === "success" && !params.get("session_id")) {
+      return "Payment completed. Refreshing tournament registration status...";
+    }
+    return null;
+  });
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [activeModal, setActiveModal] = useState<{
@@ -159,6 +185,19 @@ export const Tournaments: React.FC = () => {
     },
   });
 
+  const checkoutMutation = useMutation({
+    mutationFn: (tournamentId: string) => createTournamentCheckout(tournamentId),
+    onSuccess: (res) => {
+      window.location.assign(res.checkoutUrl);
+    },
+    onError: (err) => {
+      setNotification(
+        err instanceof Error ? err.message : "Unable to start Stripe checkout."
+      );
+      setActiveModal({ type: null });
+    },
+  });
+
   const withdrawMutation = useMutation({
     mutationFn: (tournamentId: string) => withdrawFromTournament(tournamentId),
     onSuccess: (res) => {
@@ -173,7 +212,10 @@ export const Tournaments: React.FC = () => {
     },
   });
 
-  const submittingAction = registerMutation.isPending || withdrawMutation.isPending;
+  const submittingAction =
+    registerMutation.isPending ||
+    checkoutMutation.isPending ||
+    withdrawMutation.isPending;
 
   // Real-time 1s clock tick for featured countdown
   useEffect(() => {
@@ -189,6 +231,90 @@ export const Tournaments: React.FC = () => {
     const t = setTimeout(() => setNotification(null), 4500);
     return () => clearTimeout(t);
   }, [notification]);
+
+  // Verify Stripe Checkout return status and synchronize enrollment
+  useEffect(() => {
+    const paymentStatus = searchParams.get("payment");
+    if (!paymentStatus) return;
+
+    const sessionId = searchParams.get("session_id");
+    const cancelledTournamentId = searchParams.get("tournament_id");
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete("payment");
+    nextParams.delete("session_id");
+    nextParams.delete("tournament_id");
+    setSearchParams(nextParams, { replace: true });
+
+    if (paymentStatus === "cancelled") {
+      if (
+        cancelledTournamentId &&
+        handledStripeCancelRef.current !== cancelledTournamentId
+      ) {
+        handledStripeCancelRef.current = cancelledTournamentId;
+        void cancelTournamentCheckout(cancelledTournamentId);
+      }
+      return;
+    }
+
+    if (paymentStatus !== "success") {
+      return;
+    }
+
+    if (!sessionId) {
+      invalidateTournamentCaches(queryClient, { admin: true, public: true });
+      return;
+    }
+
+    if (handledStripeSessionRef.current === sessionId) {
+      return;
+    }
+    handledStripeSessionRef.current = sessionId;
+
+    void verifyTournamentCheckoutSession(sessionId)
+      .then((res) => {
+        if (!isMountedRef.current) return;
+        if (res.tournament) {
+          applyTournamentChangeToCaches(
+            queryClient,
+            { action: "registered", tournamentId: res.tournament.id, tournament: res.tournament },
+            { preserveIsRegistered: false }
+          );
+          broadcastTournamentChange({
+            action: "registered",
+            tournamentId: res.tournament.id,
+            registeredPlayers: res.tournament.registeredPlayers,
+          });
+        }
+        invalidateTournamentCaches(queryClient, { admin: true, public: true });
+
+        if (res.outcome === "enrolled" || res.outcome === "already_paid") {
+          setNotification(
+            res.tournament
+              ? `Payment confirmed! You are registered for ${res.tournament.name}.`
+              : "Payment confirmed! Your tournament registration is active."
+          );
+        } else if (res.outcome === "refunded_full") {
+          setNotification(
+            "This tournament filled up before your payment completed. An automatic Stripe refund has been initiated."
+          );
+        } else if (res.outcome === "refunded_duplicate") {
+          setNotification(
+            "You were already registered for this tournament. Your duplicate payment was automatically refunded."
+          );
+        } else {
+          setNotification("Payment is processing — your spot will update shortly.");
+        }
+      })
+      .catch((err) => {
+        if (!isMountedRef.current) return;
+        invalidateTournamentCaches(queryClient, { admin: true, public: true });
+        setNotification(
+          err instanceof Error
+            ? err.message
+            : "Unable to verify Stripe payment status. Please refresh."
+        );
+      });
+  }, [queryClient, searchParams, setSearchParams]);
 
   const handleRetryLoad = () => {
     void tournamentsQuery.refetch();
@@ -209,6 +335,10 @@ export const Tournaments: React.FC = () => {
   const confirmRegistration = async () => {
     const target = activeModal.tournament;
     if (!target || submittingAction) return;
+    if (target.entryFee > 0) {
+      await checkoutMutation.mutateAsync(target.id).catch(() => undefined);
+      return;
+    }
     await registerMutation.mutateAsync(target.id).catch(() => undefined);
   };
 
@@ -1271,6 +1401,12 @@ export const Tournaments: React.FC = () => {
                     : formatInr(activeModal.tournament.entryFee)}
                 </span>
               </div>
+              {activeModal.tournament.entryFee > 0 && (
+                <p className="pt-2 border-t border-zinc-800/80 text-[11px] leading-relaxed text-zinc-400">
+                  You&apos;ll be redirected to Stripe&apos;s secure checkout page. Withdrawing
+                  before the tournament starts issues an automatic Stripe refund.
+                </p>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-3 pt-2">
@@ -1288,8 +1424,16 @@ export const Tournaments: React.FC = () => {
                 onClick={() => void confirmRegistration()}
                 className="px-5 py-2 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs font-bold shadow-lg shadow-cyan-500/20 cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
               >
-                {submittingAction && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>Confirm &amp; Register</span>
+                {submittingAction ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : activeModal.tournament.entryFee > 0 ? (
+                  <CreditCard className="h-3.5 w-3.5" />
+                ) : null}
+                <span>
+                  {activeModal.tournament.entryFee > 0
+                    ? `Pay ${formatInr(activeModal.tournament.entryFee)} & Register`
+                    : "Confirm & Register"}
+                </span>
               </button>
             </div>
           </div>
@@ -1381,9 +1525,16 @@ export const Tournaments: React.FC = () => {
                     type="button"
                     disabled={submittingAction}
                     onClick={() => void handleWithdraw(activeModal.tournament!)}
-                    className="px-4 py-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 font-semibold text-xs cursor-pointer disabled:opacity-60"
+                    className="px-4 py-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 font-semibold text-xs cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
                   >
-                    Withdraw Registration
+                    {withdrawMutation.isPending && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    <span>
+                      {activeModal.tournament.entryFee > 0
+                        ? "Withdraw & Refund"
+                        : "Withdraw Registration"}
+                    </span>
                   </button>
                 )}
 
