@@ -25,6 +25,7 @@ import PvpPlayPage from "./Pages/PvpPlay";
 import ExplorerPage from "./Pages/Explorer";
 import CreateTournament from "./Pages/admin/CreateTournament";
 import ManageTournaments from "./Pages/admin/ManageTournaments";
+import TournamentRule from "./Pages/admin/TournamentRule";
 
 const GOOGLE_CLIENT_ID =
   import.meta.env.VITE_GOOGLE_CLIENT_ID || "chesscoin-app.apps.googleusercontent.com";
@@ -56,6 +57,7 @@ function App() {
               <Route path="/admin/tournaments" element={<Navigate to="/admin/tournaments/manage" replace />} />
               <Route path="/admin/tournaments/manage" element={<ManageTournaments />} />
               <Route path="/admin/tournaments/create" element={<CreateTournament />} />
+              <Route path="/admin/tournaments/rule" element={<TournamentRule />} />
               <Route path="/tournament-admin" element={<Navigate to="/admin/tournaments/manage" replace />} />
             </Route>
 

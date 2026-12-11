@@ -7,7 +7,8 @@ export type TournamentChangeAction =
   | "updated"
   | "deleted"
   | "registered"
-  | "withdrawn";
+  | "withdrawn"
+  | "rules_updated";
 
 export interface TournamentChangeEvent {
   action: TournamentChangeAction;
@@ -176,9 +177,11 @@ export function invalidateTournamentCaches(
 ): void {
   if (targets.admin) {
     void queryClient.invalidateQueries({ queryKey: queryKeys.adminTournaments() });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.globalRefundRule() });
   }
   if (targets.public) {
     void queryClient.invalidateQueries({ queryKey: ["tournaments"] });
+    void queryClient.invalidateQueries({ queryKey: ["tournamentRefundPreview"] });
   }
 }
 

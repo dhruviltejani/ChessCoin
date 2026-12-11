@@ -1,17 +1,20 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
+  AlertTriangle,
   BarChart2,
   Bookmark,
   Calendar,
   CheckCircle2,
   ChevronDown,
   Clock,
+  CreditCard,
   Eye,
   Loader2,
   Menu,
+  Scale,
   Shield,
   Trophy,
   Users,
@@ -21,11 +24,18 @@ import {
 import Sidebar from "../components/Sidebar/Sidebar";
 import { useCurrentPlayer } from "../hooks/useAuth";
 import {
+  cancelTournamentCheckout,
+  createTournamentCheckout,
   fetchPublicTournaments,
+  fetchTournamentRefundPreview,
   formatInr,
+  formatMinorCurrency,
+  formatRefundRuleSummary,
   formatTimeClassLabel,
   registerForTournament,
+  verifyTournamentCheckoutSession,
   withdrawFromTournament,
+  type RefundTier,
   type TournamentItem,
   type TournamentTimeClass,
 } from "../lib/tournamentsApi";
@@ -72,6 +82,67 @@ function getTimeClassBadgeClasses(timeClass: TournamentTimeClass): string {
   }
 }
 
+function formatRemainingShort(ms: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  if (mins > 0) return `${mins}m ${String(secs).padStart(2, "0")}s`;
+  return `${secs}s`;
+}
+
+function getClientRefundStatus(
+  tournament: TournamentItem,
+  nowMs: number
+): {
+  tier: RefundTier;
+  percentage: 100 | 50 | 0;
+  refundAmountMinor: number;
+  remainingMs: number;
+} | null {
+  if (!tournament.enrollmentPayment?.paidAt || tournament.entryFee <= 0) {
+    return null;
+  }
+  const paidAtMs = new Date(tournament.enrollmentPayment.paidAt).valueOf();
+  if (Number.isNaN(paidAtMs)) return null;
+
+  const rule = tournament.effectiveRefundRule ?? {
+    fullRefundMinutes: 15,
+    halfRefundMinutes: 60,
+    source: "global" as const,
+  };
+  const safeFull = Math.max(0, rule.fullRefundMinutes);
+  const safeHalf = Math.max(safeFull, rule.halfRefundMinutes);
+  const fullWindowMs = safeFull * 60_000;
+  const halfWindowMs = safeHalf * 60_000;
+  const elapsedMs = Math.max(0, nowMs - paidAtMs);
+  const amountMinor = tournament.enrollmentPayment.amountMinor;
+
+  if (safeFull > 0 && elapsedMs <= fullWindowMs) {
+    return {
+      tier: "full",
+      percentage: 100,
+      refundAmountMinor: amountMinor,
+      remainingMs: fullWindowMs - elapsedMs,
+    };
+  }
+  if (safeHalf > 0 && elapsedMs <= halfWindowMs) {
+    return {
+      tier: "half",
+      percentage: 50,
+      refundAmountMinor: Math.floor(amountMinor / 2),
+      remainingMs: halfWindowMs - elapsedMs,
+    };
+  }
+  return {
+    tier: "none",
+    percentage: 0,
+    refundAmountMinor: 0,
+    remainingMs: 0,
+  };
+}
+
 function sortTournaments(
   list: TournamentItem[],
   sortBy: "start-time" | "prize" | "entry"
@@ -86,7 +157,18 @@ function sortTournaments(
 export const Tournaments: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
+  const handledStripeSessionRef = useRef<string | null>(null);
+  const handledStripeCancelRef = useRef<string | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [activeFilter, setActiveFilter] = useState<
     "all" | "live" | "upcoming" | "high-stakes"
@@ -94,11 +176,22 @@ export const Tournaments: React.FC = () => {
   const [sortBy, setSortBy] = useState<"start-time" | "prize" | "entry">("start-time");
   const [sortDropdownOpen, setSortDropdownOpen] = useState(false);
 
-  const [notification, setNotification] = useState<string | null>(null);
+  const [notification, setNotification] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    const params = new URLSearchParams(window.location.search);
+    const paymentStatus = params.get("payment");
+    if (paymentStatus === "cancelled") {
+      return "Payment cancelled. No charge was made.";
+    }
+    if (paymentStatus === "success" && !params.get("session_id")) {
+      return "Payment completed. Refreshing tournament registration status...";
+    }
+    return null;
+  });
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [activeModal, setActiveModal] = useState<{
-    type: "register" | "lobby" | null;
+    type: "register" | "lobby" | "withdraw" | null;
     tournament?: TournamentItem;
   }>({ type: null });
 
@@ -120,6 +213,26 @@ export const Tournaments: React.FC = () => {
     () => tournamentsQuery.data ?? [],
     [tournamentsQuery.data]
   );
+
+  const modalTournament = useMemo(() => {
+    if (!activeModal.tournament) return undefined;
+    return (
+      tournaments.find((item) => item.id === activeModal.tournament!.id) ??
+      activeModal.tournament
+    );
+  }, [activeModal.tournament, tournaments]);
+
+  const refundPreviewQuery = useQuery({
+    queryKey: queryKeys.tournamentRefundPreview(modalTournament?.id ?? "none"),
+    queryFn: () => fetchTournamentRefundPreview(modalTournament!.id),
+    enabled:
+      activeModal.type === "withdraw" &&
+      Boolean(modalTournament?.id) &&
+      (modalTournament?.entryFee ?? 0) > 0,
+    staleTime: 0,
+    gcTime: 0,
+    refetchInterval: 15_000,
+  });
   const loading = tournamentsQuery.isPending;
   const loadError = tournamentsQuery.isError
     ? tournamentsQuery.error instanceof Error
@@ -159,10 +272,24 @@ export const Tournaments: React.FC = () => {
     },
   });
 
+  const checkoutMutation = useMutation({
+    mutationFn: (tournamentId: string) => createTournamentCheckout(tournamentId),
+    onSuccess: (res) => {
+      window.location.assign(res.checkoutUrl);
+    },
+    onError: (err) => {
+      setNotification(
+        err instanceof Error ? err.message : "Unable to start Stripe checkout."
+      );
+      setActiveModal({ type: null });
+    },
+  });
+
   const withdrawMutation = useMutation({
     mutationFn: (tournamentId: string) => withdrawFromTournament(tournamentId),
     onSuccess: (res) => {
       updateCachedTournament("withdrawn", res.tournament);
+      queryClient.removeQueries({ queryKey: ["tournamentRefundPreview"] });
       setNotification(res.message);
       setActiveModal({ type: null });
     },
@@ -173,7 +300,10 @@ export const Tournaments: React.FC = () => {
     },
   });
 
-  const submittingAction = registerMutation.isPending || withdrawMutation.isPending;
+  const submittingAction =
+    registerMutation.isPending ||
+    checkoutMutation.isPending ||
+    withdrawMutation.isPending;
 
   // Real-time 1s clock tick for featured countdown
   useEffect(() => {
@@ -189,6 +319,90 @@ export const Tournaments: React.FC = () => {
     const t = setTimeout(() => setNotification(null), 4500);
     return () => clearTimeout(t);
   }, [notification]);
+
+  // Verify Stripe Checkout return status and synchronize enrollment
+  useEffect(() => {
+    const paymentStatus = searchParams.get("payment");
+    if (!paymentStatus) return;
+
+    const sessionId = searchParams.get("session_id");
+    const cancelledTournamentId = searchParams.get("tournament_id");
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete("payment");
+    nextParams.delete("session_id");
+    nextParams.delete("tournament_id");
+    setSearchParams(nextParams, { replace: true });
+
+    if (paymentStatus === "cancelled") {
+      if (
+        cancelledTournamentId &&
+        handledStripeCancelRef.current !== cancelledTournamentId
+      ) {
+        handledStripeCancelRef.current = cancelledTournamentId;
+        void cancelTournamentCheckout(cancelledTournamentId);
+      }
+      return;
+    }
+
+    if (paymentStatus !== "success") {
+      return;
+    }
+
+    if (!sessionId) {
+      invalidateTournamentCaches(queryClient, { admin: true, public: true });
+      return;
+    }
+
+    if (handledStripeSessionRef.current === sessionId) {
+      return;
+    }
+    handledStripeSessionRef.current = sessionId;
+
+    void verifyTournamentCheckoutSession(sessionId)
+      .then((res) => {
+        if (!isMountedRef.current) return;
+        if (res.tournament) {
+          applyTournamentChangeToCaches(
+            queryClient,
+            { action: "registered", tournamentId: res.tournament.id, tournament: res.tournament },
+            { preserveIsRegistered: false }
+          );
+          broadcastTournamentChange({
+            action: "registered",
+            tournamentId: res.tournament.id,
+            registeredPlayers: res.tournament.registeredPlayers,
+          });
+        }
+        invalidateTournamentCaches(queryClient, { admin: true, public: true });
+
+        if (res.outcome === "enrolled" || res.outcome === "already_paid") {
+          setNotification(
+            res.tournament
+              ? `Payment confirmed! You are registered for ${res.tournament.name}.`
+              : "Payment confirmed! Your tournament registration is active."
+          );
+        } else if (res.outcome === "refunded_full") {
+          setNotification(
+            "This tournament filled up before your payment completed. An automatic Stripe refund has been initiated."
+          );
+        } else if (res.outcome === "refunded_duplicate") {
+          setNotification(
+            "You were already registered for this tournament. Your duplicate payment was automatically refunded."
+          );
+        } else {
+          setNotification("Payment is processing — your spot will update shortly.");
+        }
+      })
+      .catch((err) => {
+        if (!isMountedRef.current) return;
+        invalidateTournamentCaches(queryClient, { admin: true, public: true });
+        setNotification(
+          err instanceof Error
+            ? err.message
+            : "Unable to verify Stripe payment status. Please refresh."
+        );
+      });
+  }, [queryClient, searchParams, setSearchParams]);
 
   const handleRetryLoad = () => {
     void tournamentsQuery.refetch();
@@ -209,10 +423,18 @@ export const Tournaments: React.FC = () => {
   const confirmRegistration = async () => {
     const target = activeModal.tournament;
     if (!target || submittingAction) return;
+    if (target.entryFee > 0) {
+      await checkoutMutation.mutateAsync(target.id).catch(() => undefined);
+      return;
+    }
     await registerMutation.mutateAsync(target.id).catch(() => undefined);
   };
 
-  const handleWithdraw = async (tournament: TournamentItem) => {
+  const handleOpenWithdrawConfirm = (tournament: TournamentItem) => {
+    setActiveModal({ type: "withdraw", tournament });
+  };
+
+  const handleConfirmWithdraw = async (tournament: TournamentItem) => {
     if (submittingAction) return;
     await withdrawMutation.mutateAsync(tournament.id).catch(() => undefined);
   };
@@ -629,7 +851,10 @@ export const Tournaments: React.FC = () => {
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {enrolledTournaments.map((t) => (
+                    {enrolledTournaments.map((t) => {
+                      const refundStatus =
+                        t.status === "upcoming" ? getClientRefundStatus(t, nowMs) : null;
+                      return (
                       <div
                         key={`enrolled-${t.id}`}
                         className="rounded-2xl bg-[#0c101a]/90 border border-emerald-500/25 hover:border-emerald-500/45 p-4 sm:p-5 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 shadow-lg transition-all duration-200"
@@ -651,6 +876,24 @@ export const Tournaments: React.FC = () => {
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-zinc-800/80 border border-zinc-700/60 text-zinc-300">
                                 {t.format}
                               </span>
+                              {refundStatus && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                                    refundStatus.tier === "full"
+                                      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                                      : refundStatus.tier === "half"
+                                      ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                                      : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                                  }`}
+                                >
+                                  <Scale className="h-3 w-3" />
+                                  {refundStatus.tier === "full"
+                                    ? `100% Refund (${formatRemainingShort(refundStatus.remainingMs)} left)`
+                                    : refundStatus.tier === "half"
+                                    ? `50% Refund (${formatRemainingShort(refundStatus.remainingMs)} left)`
+                                    : "No Refund Window"}
+                                </span>
+                              )}
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2 text-sm sm:text-base font-bold text-white">
@@ -704,7 +947,8 @@ export const Tournaments: React.FC = () => {
                           </button>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </section>
@@ -1228,7 +1472,7 @@ export const Tournaments: React.FC = () => {
       </div>
 
       {/* Register Confirmation Modal */}
-      {activeModal.type === "register" && activeModal.tournament && (
+      {activeModal.type === "register" && modalTournament && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-200">
           <div className="w-full max-w-md rounded-2xl bg-[#0e1320] border border-zinc-700 p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
@@ -1249,28 +1493,44 @@ export const Tournaments: React.FC = () => {
 
             <div className="rounded-xl bg-[#080b11] border border-zinc-800 p-4 space-y-2">
               <div className="text-sm font-bold text-white">
-                {activeModal.tournament.name}
+                {modalTournament.name}
               </div>
               <div className="text-xs text-zinc-400">
-                {activeModal.tournament.format} •{" "}
-                {activeModal.tournament.timeControl}{" "}
-                {formatTimeClassLabel(activeModal.tournament.timeClass)} •{" "}
-                {formatDateTime(activeModal.tournament.startsAt)}
+                {modalTournament.format} •{" "}
+                {modalTournament.timeControl}{" "}
+                {formatTimeClassLabel(modalTournament.timeClass)} •{" "}
+                {formatDateTime(modalTournament.startsAt)}
               </div>
               <div className="pt-2 border-t border-zinc-800 flex items-center justify-between text-xs">
                 <span className="text-zinc-400">Prize Pool:</span>
                 <span className="font-bold text-amber-400">
-                  {formatInr(activeModal.tournament.prizePool)}
+                  {formatInr(modalTournament.prizePool)}
                 </span>
               </div>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-zinc-400">Entry Fee:</span>
                 <span className="font-bold text-emerald-400 text-sm">
-                  {activeModal.tournament.entryFee === 0
+                  {modalTournament.entryFee === 0
                     ? "Free Entry"
-                    : formatInr(activeModal.tournament.entryFee)}
+                    : formatInr(modalTournament.entryFee)}
                 </span>
               </div>
+              {modalTournament.entryFee > 0 && (
+                <div className="pt-2 border-t border-zinc-800/80 space-y-1.5 text-[11px] leading-relaxed text-zinc-400">
+                  <p>
+                    You&apos;ll be redirected to Stripe&apos;s secure checkout page.
+                  </p>
+                  <p className="text-cyan-300/90">
+                    <strong className="text-cyan-300">Refund Rule:</strong>{" "}
+                    {formatRefundRuleSummary(
+                      modalTournament.effectiveRefundRule ?? {
+                        fullRefundMinutes: 15,
+                        halfRefundMinutes: 60,
+                      }
+                    )}
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-3 pt-2">
@@ -1288,8 +1548,16 @@ export const Tournaments: React.FC = () => {
                 onClick={() => void confirmRegistration()}
                 className="px-5 py-2 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs font-bold shadow-lg shadow-cyan-500/20 cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
               >
-                {submittingAction && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>Confirm &amp; Register</span>
+                {submittingAction ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : modalTournament.entryFee > 0 ? (
+                  <CreditCard className="h-3.5 w-3.5" />
+                ) : null}
+                <span>
+                  {modalTournament.entryFee > 0
+                    ? `Pay ${formatInr(modalTournament.entryFee)} & Register`
+                    : "Confirm & Register"}
+                </span>
               </button>
             </div>
           </div>
@@ -1297,14 +1565,25 @@ export const Tournaments: React.FC = () => {
       )}
 
       {/* Lobby Details Modal */}
-      {activeModal.type === "lobby" && activeModal.tournament && (
+      {activeModal.type === "lobby" && modalTournament && (() => {
+        const effectiveRule = modalTournament.effectiveRefundRule ?? {
+          fullRefundMinutes: 15,
+          halfRefundMinutes: 60,
+          source: "global" as const,
+        };
+        const liveRefundStatus =
+          modalTournament.isRegistered && modalTournament.status === "upcoming"
+            ? getClientRefundStatus(modalTournament, nowMs)
+            : null;
+
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-200">
           <div className="w-full max-w-lg rounded-2xl bg-[#0e1320] border border-zinc-700 p-6 space-y-5 shadow-2xl">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-cyan-400">
                 <Eye className="h-5 w-5" />
                 <h3 className="font-bold text-base text-white">
-                  {activeModal.tournament.name}
+                  {modalTournament.name}
                 </h3>
               </div>
               <button
@@ -1322,7 +1601,7 @@ export const Tournaments: React.FC = () => {
                   Prize Pool
                 </span>
                 <span className="text-base font-bold text-amber-400 mt-1 block">
-                  {formatInr(activeModal.tournament.prizePool)}
+                  {formatInr(modalTournament.prizePool)}
                 </span>
               </div>
               <div className="p-3 rounded-xl bg-[#080b11] border border-zinc-800">
@@ -1330,8 +1609,8 @@ export const Tournaments: React.FC = () => {
                   Players
                 </span>
                 <span className="text-base font-bold text-cyan-400 mt-1 block">
-                  {activeModal.tournament.registeredPlayers} /{" "}
-                  {activeModal.tournament.maxPlayers}
+                  {modalTournament.registeredPlayers} /{" "}
+                  {modalTournament.maxPlayers}
                 </span>
               </div>
               <div className="p-3 rounded-xl bg-[#080b11] border border-zinc-800">
@@ -1339,7 +1618,7 @@ export const Tournaments: React.FC = () => {
                   Status
                 </span>
                 <span className="text-base font-bold text-emerald-400 mt-1 block uppercase">
-                  {activeModal.tournament.status}
+                  {modalTournament.status}
                 </span>
               </div>
             </div>
@@ -1348,54 +1627,106 @@ export const Tournaments: React.FC = () => {
               <div className="flex items-center justify-between">
                 <span className="text-zinc-400">Format:</span>
                 <span className="text-zinc-200 font-semibold">
-                  {activeModal.tournament.format}
+                  {modalTournament.format}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-zinc-400">Time Control:</span>
                 <span className="text-zinc-200 font-semibold">
-                  {activeModal.tournament.timeControl}{" "}
-                  {formatTimeClassLabel(activeModal.tournament.timeClass)}
+                  {modalTournament.timeControl}{" "}
+                  {formatTimeClassLabel(modalTournament.timeClass)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-zinc-400">Entry Fee:</span>
                 <span className="text-zinc-200 font-semibold">
-                  {activeModal.tournament.entryFee === 0
+                  {modalTournament.entryFee === 0
                     ? "Free Entry"
-                    : formatInr(activeModal.tournament.entryFee)}
+                    : formatInr(modalTournament.entryFee)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-zinc-400">Start Schedule:</span>
                 <span className="text-cyan-400 font-semibold">
-                  {formatDateTime(activeModal.tournament.startsAt)}
+                  {formatDateTime(modalTournament.startsAt)}
                 </span>
               </div>
+              {modalTournament.entryFee > 0 && (
+                <div className="pt-2 border-t border-zinc-800/80 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-400">Refund Rule:</span>
+                    <span className="text-zinc-200 font-semibold">
+                      100% &le; {effectiveRule.fullRefundMinutes}m &bull; 50% &le;{" "}
+                      {effectiveRule.halfRefundMinutes}m
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-400">
+                    {formatRefundRuleSummary(effectiveRule)}
+                  </p>
+                </div>
+              )}
             </div>
 
+            {liveRefundStatus && modalTournament.enrollmentPayment && (
+              <div
+                className={`rounded-xl border p-3.5 text-xs space-y-1 ${
+                  liveRefundStatus.tier === "full"
+                    ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                    : liveRefundStatus.tier === "half"
+                    ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                    : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                }`}
+              >
+                <div className="flex items-center justify-between font-bold">
+                  <span>
+                    {liveRefundStatus.tier === "full"
+                      ? "Full Refund Window Active (100%)"
+                      : liveRefundStatus.tier === "half"
+                      ? "Half Refund Window Active (50%)"
+                      : "Refund Window Expired (0%)"}
+                  </span>
+                  <span>
+                    {formatMinorCurrency(
+                      liveRefundStatus.refundAmountMinor,
+                      modalTournament.enrollmentPayment.currency
+                    )}
+                  </span>
+                </div>
+                <p className="text-[11px] opacity-90">
+                  {liveRefundStatus.tier === "full"
+                    ? `${formatRemainingShort(liveRefundStatus.remainingMs)} remaining for a 100% Stripe refund.`
+                    : liveRefundStatus.tier === "half"
+                    ? `${formatRemainingShort(liveRefundStatus.remainingMs)} remaining for a 50% Stripe refund.`
+                    : "More than the allowed refund minutes have passed since payment; withdrawing frees your seat with no refund."}
+                </p>
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-3">
-              {activeModal.tournament.isRegistered &&
-                activeModal.tournament.status === "upcoming" && (
+              {modalTournament.isRegistered &&
+                modalTournament.status === "upcoming" && (
                   <button
                     type="button"
                     disabled={submittingAction}
-                    onClick={() => void handleWithdraw(activeModal.tournament!)}
-                    className="px-4 py-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 font-semibold text-xs cursor-pointer disabled:opacity-60"
+                    onClick={() => handleOpenWithdrawConfirm(modalTournament)}
+                    className="px-4 py-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 font-semibold text-xs cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
                   >
-                    Withdraw Registration
+                    <span>
+                      {modalTournament.entryFee > 0
+                        ? "Withdraw & Refund"
+                        : "Withdraw Registration"}
+                    </span>
                   </button>
                 )}
 
-              {!activeModal.tournament.isRegistered &&
-              activeModal.tournament.registeredPlayers <
-                activeModal.tournament.maxPlayers ? (
+              {!modalTournament.isRegistered &&
+              modalTournament.registeredPlayers <
+                modalTournament.maxPlayers ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    const target = activeModal.tournament!;
-                    setActiveModal({ type: "register", tournament: target });
-                  }}
+                  onClick={() =>
+                    setActiveModal({ type: "register", tournament: modalTournament })
+                  }
                   className="flex-1 py-2.5 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 font-bold text-xs shadow-lg shadow-cyan-500/20 cursor-pointer"
                 >
                   Register for Tournament
@@ -1409,6 +1740,177 @@ export const Tournaments: React.FC = () => {
                   Close
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+
+      {/* Withdraw & Refund Confirmation Modal */}
+      {activeModal.type === "withdraw" && modalTournament && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+          <div className="w-full max-w-md rounded-2xl bg-[#0e1320] border border-zinc-700 p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-rose-400">
+                <AlertTriangle className="h-5 w-5" />
+                <h3 className="font-bold text-base text-white">
+                  Confirm Tournament Withdrawal
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveModal({ type: null })}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="text-xs text-zinc-300">
+              You are about to withdraw from{" "}
+              <strong className="text-white">{modalTournament.name}</strong>.
+            </div>
+
+            {modalTournament.entryFee === 0 ? (
+              <div className="rounded-xl bg-[#080b11] border border-zinc-800 p-4 text-xs text-zinc-300">
+                This is a free-entry tournament. Confirming will release your seat so another player can join.
+              </div>
+            ) : refundPreviewQuery.isPending ? (
+              <div className="rounded-xl bg-[#080b11] border border-zinc-800 p-6 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                <span>Checking refund eligibility against payment time...</span>
+              </div>
+            ) : refundPreviewQuery.isError ? (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-300">
+                {refundPreviewQuery.error instanceof Error
+                  ? refundPreviewQuery.error.message
+                  : "Unable to load refund preview."}
+              </div>
+            ) : refundPreviewQuery.data ? (
+              (() => {
+                const preview = refundPreviewQuery.data;
+                if (!preview.isPaid) {
+                  return (
+                    <div className="rounded-xl bg-[#080b11] border border-zinc-800 p-4 text-xs text-zinc-300">
+                      No paid Stripe entry is linked to this registration. Confirming will withdraw your seat.
+                    </div>
+                  );
+                }
+
+                const formattedPaid = formatMinorCurrency(preview.amountMinor, preview.currency);
+                const formattedRefund = formatMinorCurrency(
+                  preview.refundAmountMinor,
+                  preview.currency
+                );
+
+                return (
+                  <div className="space-y-3">
+                    <div className="rounded-xl bg-[#080b11] border border-zinc-800 p-3.5 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="text-zinc-400">Paid Entry Fee:</span>
+                        <span className="font-semibold text-white">{formattedPaid}</span>
+                      </div>
+                      {preview.paidAt && (
+                        <div className="flex items-center justify-between">
+                          <span className="text-zinc-400">Paid At:</span>
+                          <span className="text-zinc-300">
+                            {formatDateTime(preview.paidAt)} ({preview.elapsedMinutes.toFixed(1)} mins ago)
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between">
+                        <span className="text-zinc-400">Applied Rule:</span>
+                        <span className="text-zinc-300">
+                          100% &le; {preview.fullRefundMinutes}m &bull; 50% &le;{" "}
+                          {preview.halfRefundMinutes}m
+                        </span>
+                      </div>
+                    </div>
+
+                    {preview.tier === "full" && (
+                      <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-xs text-emerald-300 space-y-1">
+                        <div className="font-bold">
+                          Full Refund Eligible: {formattedRefund} (100%)
+                        </div>
+                        <p className="text-[11px] opacity-90">
+                          You are within the {preview.fullRefundMinutes}-minute full refund window. Confirming will cancel your spot and refund 100% via Stripe.
+                        </p>
+                      </div>
+                    )}
+
+                    {preview.tier === "half" && (
+                      <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-amber-300 space-y-1">
+                        <div className="font-bold">
+                          Half Refund Window: {formattedRefund} (50%)
+                        </div>
+                        <p className="text-[11px] opacity-90">
+                          More than {preview.fullRefundMinutes} minutes have passed since payment (within {preview.halfRefundMinutes} mins). Confirming will refund 50% ({formattedRefund}) via Stripe and free your seat.
+                        </p>
+                      </div>
+                    )}
+
+                    {preview.tier === "none" && (
+                      <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-300 space-y-1">
+                        <div className="font-bold">
+                          No Refund Available: ₹0 (0%)
+                        </div>
+                        <p className="text-[11px] opacity-90">
+                          Warning: More than {preview.halfRefundMinutes} minutes have passed since payment. If you withdraw now, your seat will be freed and <strong>no Stripe refund</strong> will be issued.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
+            ) : null}
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={submittingAction}
+                onClick={() =>
+                  setActiveModal({ type: "lobby", tournament: modalTournament })
+                }
+                className="px-4 py-2 rounded-xl border border-zinc-700 bg-zinc-800/40 text-xs font-semibold text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+              >
+                Keep Spot
+              </button>
+              <button
+                type="button"
+                disabled={
+                  submittingAction ||
+                  (modalTournament.entryFee > 0 && refundPreviewQuery.isPending)
+                }
+                onClick={() => void handleConfirmWithdraw(modalTournament)}
+                className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                  modalTournament.entryFee > 0 &&
+                  refundPreviewQuery.data?.tier === "none"
+                    ? "bg-rose-600 hover:bg-rose-500 text-white"
+                    : modalTournament.entryFee > 0 &&
+                      refundPreviewQuery.data?.tier === "half"
+                    ? "bg-amber-500 hover:bg-amber-400 text-zinc-950"
+                    : "bg-rose-500 hover:bg-rose-400 text-white"
+                }`}
+              >
+                {withdrawMutation.isPending && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                <span>
+                  {modalTournament.entryFee === 0
+                    ? "Confirm Withdrawal"
+                    : refundPreviewQuery.data?.tier === "full"
+                    ? `Confirm Full Refund (${formatMinorCurrency(
+                        refundPreviewQuery.data.refundAmountMinor,
+                        refundPreviewQuery.data.currency
+                      )})`
+                    : refundPreviewQuery.data?.tier === "half"
+                    ? `Confirm 50% Refund (${formatMinorCurrency(
+                        refundPreviewQuery.data.refundAmountMinor,
+                        refundPreviewQuery.data.currency
+                      )})`
+                    : "Withdraw Without Refund"}
+                </span>
+              </button>
             </div>
           </div>
         </div>

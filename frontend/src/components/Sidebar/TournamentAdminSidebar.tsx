@@ -1,6 +1,6 @@
 import React from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { LogOut, PlusCircle, Trophy } from "lucide-react";
+import { LogOut, PlusCircle, Scale, Trophy } from "lucide-react";
 import { useAuth } from "../../hooks/useAuth";
 
 export interface TournamentAdminSidebarProps {
@@ -9,7 +9,7 @@ export interface TournamentAdminSidebarProps {
 }
 
 interface AdminNavItem {
-  id: "create" | "manage";
+  id: "create" | "manage" | "rule";
   label: string;
   to: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -28,6 +28,12 @@ const ADMIN_NAV_ITEMS: AdminNavItem[] = [
     to: "/admin/tournaments/manage",
     icon: Trophy,
   },
+  {
+    id: "rule",
+    label: "Rule",
+    to: "/admin/tournaments/rule",
+    icon: Scale,
+  },
 ];
 
 export const TournamentAdminSidebar: React.FC<TournamentAdminSidebarProps> = ({
@@ -42,7 +48,12 @@ export const TournamentAdminSidebar: React.FC<TournamentAdminSidebarProps> = ({
   const cleanHandle = (user?.handle || "dhruvil").replace(/^@/, "");
 
   const isCreateActive = location.pathname.startsWith("/admin/tournaments/create");
-  const activeId: AdminNavItem["id"] = isCreateActive ? "create" : "manage";
+  const isRuleActive = location.pathname.startsWith("/admin/tournaments/rule");
+  const activeId: AdminNavItem["id"] = isCreateActive
+    ? "create"
+    : isRuleActive
+    ? "rule"
+    : "manage";
 
   const handleSignOut = () => {
     logout();
