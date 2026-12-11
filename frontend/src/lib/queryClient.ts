@@ -19,6 +19,9 @@ export const queryKeys = {
   ) => ["gameHistory", userId, filters] as const,
   tournaments: (viewerKey: string) => ["tournaments", viewerKey] as const,
   adminTournaments: () => ["adminTournaments"] as const,
+  globalRefundRule: () => ["globalRefundRule"] as const,
+  tournamentRefundPreview: (tournamentId: string) =>
+    ["tournamentRefundPreview", tournamentId] as const,
   myRatings: (userId: string) => ["myRatings", userId] as const,
   activePvpGame: (userId: string) => ["activePvpGame", userId] as const,
   livePvpGame: (gameId: string) => ["livePvpGame", gameId] as const,

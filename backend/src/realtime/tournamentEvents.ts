@@ -5,7 +5,8 @@ export type TournamentUpdateAction =
   | "updated"
   | "deleted"
   | "registered"
-  | "withdrawn";
+  | "withdrawn"
+  | "rules_updated";
 
 export interface TournamentUpdateEvent {
   action: TournamentUpdateAction;

@@ -245,12 +245,13 @@ export async function findCheckoutSessionIdByPaymentIntent(
 }
 
 /**
- * Issue a full Stripe refund for a paid PaymentIntent using an idempotency key.
+ * Issue a full or partial Stripe refund for a paid PaymentIntent using an idempotency key.
  * If Stripe reports the charge was already refunded, returns the existing refund record.
  */
 export async function refundStripePaymentIntent(params: {
   paymentIntentId: string;
   idempotencyKey: string;
+  amountMinor?: number;
   reason?: Stripe.RefundCreateParams.Reason;
   metadata?: Record<string, string>;
 }): Promise<Stripe.Refund> {
@@ -259,6 +260,7 @@ export async function refundStripePaymentIntent(params: {
     return await stripe.refunds.create(
       {
         payment_intent: params.paymentIntentId,
+        ...(params.amountMinor !== undefined ? { amount: params.amountMinor } : {}),
         reason: params.reason ?? "requested_by_customer",
         ...(params.metadata ? { metadata: params.metadata } : {}),
       },

@@ -11,6 +11,7 @@ import {
 } from "./stripeService.js";
 import {
   assertValidUuid,
+  getGlobalRefundRule,
   serializeTournament,
   TournamentServiceError,
   type DbTournamentRow,
@@ -164,9 +165,12 @@ export async function fulfillCheckoutSession(
   try {
     await client.query("BEGIN");
 
+    const globalRule = await getGlobalRefundRule(client);
+
     const tourneyRes = await client.query<DbTournamentRow>(
       `SELECT id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
-              max_players, registered_players, status, created_by_admin_id, created_at, updated_at
+              max_players, registered_players, status, created_by_admin_id, created_at, updated_at,
+              refund_full_minutes, refund_half_minutes
        FROM tournaments
        WHERE id = $1
        FOR UPDATE`,
@@ -178,8 +182,11 @@ export async function fulfillCheckoutSession(
       id: string;
       status: string;
       stripe_refund_id: string | null;
+      paid_at: Date | string | null;
+      amount_minor: number;
+      currency: string;
     }>(
-      `SELECT id, status, stripe_refund_id
+      `SELECT id, status, stripe_refund_id, COALESCE(paid_at, created_at) AS paid_at, amount_minor, currency
        FROM tournament_payments
        WHERE stripe_session_id = $1
        FOR UPDATE`,
@@ -206,6 +213,9 @@ export async function fulfillCheckoutSession(
         id: string;
         status: string;
         stripe_refund_id: string | null;
+        paid_at: Date | string | null;
+        amount_minor: number;
+        currency: string;
       }>(
         `INSERT INTO tournament_payments (
            tournament_id,
@@ -216,7 +226,7 @@ export async function fulfillCheckoutSession(
            currency,
            status
          ) VALUES ($1, $2, $3, $4, $5, $6, 'pending')
-         RETURNING id, status, stripe_refund_id`,
+         RETURNING id, status, stripe_refund_id, paid_at, amount_minor, currency`,
         [
           tournamentId,
           userId,
@@ -236,10 +246,16 @@ export async function fulfillCheckoutSession(
           `SELECT id FROM tournament_registrations WHERE tournament_id = $1 AND user_id = $2 LIMIT 1`,
           [tournamentId, userId]
         );
-        currentTournament = serializeTournament({
-          ...tourneyRow,
-          is_registered: regCheck.rows.length > 0,
-        });
+        currentTournament = serializeTournament(
+          {
+            ...tourneyRow,
+            is_registered: regCheck.rows.length > 0,
+            paid_at: paymentRow.status === "paid" ? paymentRow.paid_at : null,
+            payment_amount_minor: paymentRow.amount_minor,
+            payment_currency: paymentRow.currency,
+          },
+          globalRule
+        );
       }
       await client.query("COMMIT");
       return {
@@ -272,13 +288,18 @@ export async function fulfillCheckoutSession(
     if (pendingRefundReason) {
       await client.query("ROLLBACK");
     } else {
-      await client.query(
+      const paidUpdateRes = await client.query<{
+        paid_at: Date | string;
+        amount_minor: number;
+        currency: string;
+      }>(
         `UPDATE tournament_payments
          SET status = 'paid',
              stripe_payment_intent_id = COALESCE($1, stripe_payment_intent_id),
              paid_at = CURRENT_TIMESTAMP,
              updated_at = CURRENT_TIMESTAMP
-         WHERE id = $2`,
+         WHERE id = $2
+         RETURNING paid_at, amount_minor, currency`,
         [paymentIntentId, paymentRow.id]
       );
 
@@ -295,14 +316,24 @@ export async function fulfillCheckoutSession(
          WHERE id = $1
          RETURNING id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
                    max_players, registered_players, status, created_by_admin_id, created_at, updated_at,
+                   refund_full_minutes, refund_half_minutes,
                    true AS is_registered`,
         [tournamentId]
       );
 
       await client.query("COMMIT");
+      const paidInfo = paidUpdateRes.rows[0];
       return {
         outcome: "enrolled",
-        tournament: serializeTournament(updatedTourneyRes.rows[0]),
+        tournament: serializeTournament(
+          {
+            ...updatedTourneyRes.rows[0],
+            paid_at: paidInfo?.paid_at ?? null,
+            payment_amount_minor: paidInfo?.amount_minor ?? null,
+            payment_currency: paidInfo?.currency ?? null,
+          },
+          globalRule
+        ),
       };
     }
   } catch (err) {
@@ -344,6 +375,9 @@ export async function fulfillCheckoutSession(
      SET status = 'refunded',
          stripe_payment_intent_id = COALESCE($1, stripe_payment_intent_id),
          stripe_refund_id = $2,
+         refund_amount_minor = amount_minor,
+         refund_percentage = 100,
+         refund_tier = 'full',
          failure_reason = $3,
          refunded_at = CURRENT_TIMESTAMP,
          updated_at = CURRENT_TIMESTAMP

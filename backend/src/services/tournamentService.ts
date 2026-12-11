@@ -3,15 +3,57 @@ import type { PoolClient } from "pg";
 import {
   deriveTimeClass,
   type CreateTournamentInput,
+  type GlobalRefundRuleInput,
   type TournamentFormat,
   type TournamentStatus,
   type TournamentTimeClass,
   type UpdateTournamentInput,
+  type UpdateTournamentRuleInput,
 } from "../schemas/tournamentSchema.js";
 import {
   expireStripeCheckoutSession,
   refundStripePaymentIntent,
 } from "./stripeService.js";
+
+export type RefundTier = "full" | "half" | "none";
+
+export interface GlobalRefundRuleRecord {
+  id: string;
+  fullRefundMinutes: number;
+  halfRefundMinutes: number;
+  updatedByAdminId: string | null;
+  updatedAt: string;
+}
+
+export interface EffectiveRefundRule {
+  fullRefundMinutes: number;
+  halfRefundMinutes: number;
+  source: "custom" | "global";
+}
+
+export interface EnrollmentPaymentSummary {
+  paidAt: string;
+  amountMinor: number;
+  currency: string;
+}
+
+export interface TournamentRefundPreview {
+  tournamentId: string;
+  isPaid: boolean;
+  amountMinor: number;
+  currency: string;
+  paidAt: string | null;
+  evaluatedAt: string;
+  elapsedMinutes: number;
+  fullRefundMinutes: number;
+  halfRefundMinutes: number;
+  ruleSource: "custom" | "global";
+  tier: RefundTier;
+  refundPercentage: 100 | 50 | 0;
+  refundAmountMinor: number;
+  fullDeadlineAt: string | null;
+  halfDeadlineAt: string | null;
+}
 
 export interface TournamentRecord {
   id: string;
@@ -28,7 +70,11 @@ export interface TournamentRecord {
   createdByAdminId: string | null;
   createdAt: string;
   updatedAt: string;
+  refundFullMinutes: number | null;
+  refundHalfMinutes: number | null;
+  effectiveRefundRule: EffectiveRefundRule;
   isRegistered?: boolean;
+  enrollmentPayment?: EnrollmentPaymentSummary | null;
 }
 
 export interface DbTournamentRow {
@@ -46,8 +92,26 @@ export interface DbTournamentRow {
   created_by_admin_id: string | null;
   created_at: Date | string;
   updated_at: Date | string;
+  refund_full_minutes?: number | null;
+  refund_half_minutes?: number | null;
+  global_full_refund_minutes?: number | null;
+  global_half_refund_minutes?: number | null;
   is_registered?: boolean;
+  paid_at?: Date | string | null;
+  payment_amount_minor?: number | null;
+  payment_currency?: string | null;
 }
+
+export interface DbGlobalRefundRuleRow {
+  id: string;
+  full_refund_minutes: number;
+  half_refund_minutes: number;
+  updated_by_admin_id: string | null;
+  updated_at: Date | string;
+}
+
+export const DEFAULT_GLOBAL_FULL_REFUND_MINUTES = 15;
+export const DEFAULT_GLOBAL_HALF_REFUND_MINUTES = 60;
 
 export class TournamentServiceError extends Error {
   statusCode: number;
@@ -67,7 +131,125 @@ export function assertValidUuid(id: string, label = "Tournament ID"): void {
   }
 }
 
-export function serializeTournament(row: DbTournamentRow): TournamentRecord {
+const TOURNAMENT_RETURNING_COLUMNS = `id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
+                max_players, registered_players, status, created_by_admin_id, created_at, updated_at,
+                refund_full_minutes, refund_half_minutes`;
+
+export function serializeGlobalRefundRule(row: DbGlobalRefundRuleRow): GlobalRefundRuleRecord {
+  return {
+    id: row.id,
+    fullRefundMinutes: Number(row.full_refund_minutes),
+    halfRefundMinutes: Number(row.half_refund_minutes),
+    updatedByAdminId: row.updated_by_admin_id ?? null,
+    updatedAt: new Date(row.updated_at).toISOString(),
+  };
+}
+
+export function resolveEffectiveRefundRule(
+  row: Pick<
+    DbTournamentRow,
+    | "refund_full_minutes"
+    | "refund_half_minutes"
+    | "global_full_refund_minutes"
+    | "global_half_refund_minutes"
+  >,
+  globalFallback?: { fullRefundMinutes: number; halfRefundMinutes: number }
+): EffectiveRefundRule {
+  const customFull =
+    row.refund_full_minutes !== null && row.refund_full_minutes !== undefined
+      ? Number(row.refund_full_minutes)
+      : null;
+  const customHalf =
+    row.refund_half_minutes !== null && row.refund_half_minutes !== undefined
+      ? Number(row.refund_half_minutes)
+      : null;
+
+  if (customFull !== null && customHalf !== null) {
+    return {
+      fullRefundMinutes: customFull,
+      halfRefundMinutes: customHalf,
+      source: "custom",
+    };
+  }
+
+  const globalFull =
+    row.global_full_refund_minutes !== null && row.global_full_refund_minutes !== undefined
+      ? Number(row.global_full_refund_minutes)
+      : (globalFallback?.fullRefundMinutes ?? DEFAULT_GLOBAL_FULL_REFUND_MINUTES);
+  const globalHalf =
+    row.global_half_refund_minutes !== null && row.global_half_refund_minutes !== undefined
+      ? Number(row.global_half_refund_minutes)
+      : (globalFallback?.halfRefundMinutes ?? DEFAULT_GLOBAL_HALF_REFUND_MINUTES);
+
+  return {
+    fullRefundMinutes: globalFull,
+    halfRefundMinutes: Math.max(globalFull, globalHalf),
+    source: "global",
+  };
+}
+
+export function evaluateRefundEligibility(params: {
+  amountMinor: number;
+  paidAtMs: number;
+  nowMs: number;
+  fullRefundMinutes: number;
+  halfRefundMinutes: number;
+}): {
+  tier: RefundTier;
+  refundPercentage: 100 | 50 | 0;
+  refundAmountMinor: number;
+  elapsedMs: number;
+  fullDeadlineAt: string;
+  halfDeadlineAt: string;
+} {
+  const safeFullMinutes = Math.max(0, params.fullRefundMinutes);
+  const safeHalfMinutes = Math.max(safeFullMinutes, params.halfRefundMinutes);
+  const elapsedMs = Math.max(0, params.nowMs - params.paidAtMs);
+  const fullWindowMs = safeFullMinutes * 60_000;
+  const halfWindowMs = safeHalfMinutes * 60_000;
+
+  let tier: RefundTier = "none";
+  let refundPercentage: 100 | 50 | 0 = 0;
+  let refundAmountMinor = 0;
+
+  if (safeFullMinutes > 0 && elapsedMs <= fullWindowMs) {
+    tier = "full";
+    refundPercentage = 100;
+    refundAmountMinor = params.amountMinor;
+  } else if (safeHalfMinutes > 0 && elapsedMs <= halfWindowMs) {
+    const halfAmount = Math.floor(params.amountMinor / 2);
+    if (halfAmount > 0) {
+      tier = "half";
+      refundPercentage = 50;
+      refundAmountMinor = halfAmount;
+    }
+  }
+
+  return {
+    tier,
+    refundPercentage,
+    refundAmountMinor,
+    elapsedMs,
+    fullDeadlineAt: new Date(params.paidAtMs + fullWindowMs).toISOString(),
+    halfDeadlineAt: new Date(params.paidAtMs + halfWindowMs).toISOString(),
+  };
+}
+
+export function serializeTournament(
+  row: DbTournamentRow,
+  globalFallback?: { fullRefundMinutes: number; halfRefundMinutes: number }
+): TournamentRecord {
+  const refundFullMinutes =
+    row.refund_full_minutes !== null && row.refund_full_minutes !== undefined
+      ? Number(row.refund_full_minutes)
+      : null;
+  const refundHalfMinutes =
+    row.refund_half_minutes !== null && row.refund_half_minutes !== undefined
+      ? Number(row.refund_half_minutes)
+      : null;
+
+  const hasEnrollmentPayment = Boolean(row.is_registered && row.paid_at);
+
   return {
     id: row.id,
     name: row.name,
@@ -83,10 +265,128 @@ export function serializeTournament(row: DbTournamentRow): TournamentRecord {
     createdByAdminId: row.created_by_admin_id ?? null,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
+    refundFullMinutes,
+    refundHalfMinutes,
+    effectiveRefundRule: resolveEffectiveRefundRule(row, globalFallback),
     ...(typeof row.is_registered === "boolean"
       ? { isRegistered: row.is_registered }
       : {}),
+    ...(hasEnrollmentPayment
+      ? {
+          enrollmentPayment: {
+            paidAt: new Date(row.paid_at!).toISOString(),
+            amountMinor: Number(row.payment_amount_minor ?? 0),
+            currency: (row.payment_currency || "inr").toLowerCase(),
+          },
+        }
+      : {}),
   };
+}
+
+/**
+ * Retrieve the global refund rule from `tournament_refund_rules` (creating defaults if missing).
+ */
+export async function getGlobalRefundRule(
+  client?: PoolClient
+): Promise<GlobalRefundRuleRecord> {
+  const exec = client
+    ? (text: string, values?: unknown[]) => client.query(text, values)
+    : (text: string, values?: unknown[]) => query(text, values);
+
+  const res = await exec(
+    `SELECT id, full_refund_minutes, half_refund_minutes, updated_by_admin_id, updated_at
+     FROM tournament_refund_rules
+     WHERE scope = 'global'
+     LIMIT 1`
+  );
+
+  if (res.rows[0]) {
+    return serializeGlobalRefundRule(res.rows[0] as DbGlobalRefundRuleRow);
+  }
+
+  const inserted = await exec(
+    `INSERT INTO tournament_refund_rules (scope, full_refund_minutes, half_refund_minutes)
+     VALUES ('global', $1, $2)
+     ON CONFLICT (scope) DO UPDATE
+       SET updated_at = tournament_refund_rules.updated_at
+     RETURNING id, full_refund_minutes, half_refund_minutes, updated_by_admin_id, updated_at`,
+    [DEFAULT_GLOBAL_FULL_REFUND_MINUTES, DEFAULT_GLOBAL_HALF_REFUND_MINUTES]
+  );
+
+  return serializeGlobalRefundRule(inserted.rows[0] as DbGlobalRefundRuleRow);
+}
+
+/**
+ * Update the global tournament refund rule (`X` full refund mins, `Y` half refund mins).
+ */
+export async function updateGlobalRefundRule(
+  input: GlobalRefundRuleInput,
+  adminId: string
+): Promise<GlobalRefundRuleRecord> {
+  assertValidUuid(adminId, "Admin ID");
+  if (input.halfRefundMinutes < input.fullRefundMinutes) {
+    throw new TournamentServiceError(
+      400,
+      "Half refund deadline (Y mins) must be greater than or equal to full refund deadline (X mins)"
+    );
+  }
+
+  const res = await query(
+    `INSERT INTO tournament_refund_rules (
+       scope,
+       full_refund_minutes,
+       half_refund_minutes,
+       updated_by_admin_id,
+       updated_at
+     ) VALUES ('global', $1, $2, $3, CURRENT_TIMESTAMP)
+     ON CONFLICT (scope) DO UPDATE
+       SET full_refund_minutes = EXCLUDED.full_refund_minutes,
+           half_refund_minutes = EXCLUDED.half_refund_minutes,
+           updated_by_admin_id = EXCLUDED.updated_by_admin_id,
+           updated_at = CURRENT_TIMESTAMP
+     RETURNING id, full_refund_minutes, half_refund_minutes, updated_by_admin_id, updated_at`,
+    [input.fullRefundMinutes, input.halfRefundMinutes, adminId]
+  );
+
+  return serializeGlobalRefundRule(res.rows[0] as DbGlobalRefundRuleRow);
+}
+
+/**
+ * Configure or clear a per-tournament refund rule override.
+ */
+export async function updateTournamentRefundRule(
+  id: string,
+  input: UpdateTournamentRuleInput
+): Promise<TournamentRecord> {
+  assertValidUuid(id);
+
+  const nextFull = input.useGlobal ? null : (input.fullRefundMinutes ?? null);
+  const nextHalf = input.useGlobal ? null : (input.halfRefundMinutes ?? null);
+
+  if (nextFull !== null && nextHalf !== null && nextHalf < nextFull) {
+    throw new TournamentServiceError(
+      400,
+      "Half refund deadline (Y mins) must be greater than or equal to full refund deadline (X mins)"
+    );
+  }
+
+  const globalRule = await getGlobalRefundRule();
+  const res = await query(
+    `UPDATE tournaments
+     SET refund_full_minutes = $1,
+         refund_half_minutes = $2,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $3
+     RETURNING ${TOURNAMENT_RETURNING_COLUMNS}`,
+    [nextFull, nextHalf, id]
+  );
+
+  const row = res.rows[0] as DbTournamentRow | undefined;
+  if (!row) {
+    throw new TournamentServiceError(404, "Tournament not found");
+  }
+
+  return serializeTournament(row, globalRule);
 }
 
 function resolveStartsAtIso(input: {
@@ -119,12 +419,16 @@ function resolveStartsAtIso(input: {
  */
 export async function listAdminTournaments(): Promise<TournamentRecord[]> {
   const res = await query(
-    `SELECT id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
-            max_players, registered_players, status, created_by_admin_id, created_at, updated_at
-     FROM tournaments
-     ORDER BY starts_at ASC, created_at DESC`
+    `SELECT t.id, t.name, t.format, t.time_control, t.time_class, t.starts_at, t.entry_fee, t.prize_pool,
+            t.max_players, t.registered_players, t.status, t.created_by_admin_id, t.created_at, t.updated_at,
+            t.refund_full_minutes, t.refund_half_minutes,
+            g.full_refund_minutes AS global_full_refund_minutes,
+            g.half_refund_minutes AS global_half_refund_minutes
+     FROM tournaments t
+     LEFT JOIN tournament_refund_rules g ON g.scope = 'global'
+     ORDER BY t.starts_at ASC, t.created_at DESC`
   );
-  return (res.rows as DbTournamentRow[]).map(serializeTournament);
+  return (res.rows as DbTournamentRow[]).map((row) => serializeTournament(row));
 }
 
 /**
@@ -139,10 +443,20 @@ export async function listPublicTournaments(
         `SELECT t.id, t.name, t.format, t.time_control, t.time_class, t.starts_at,
                 t.entry_fee, t.prize_pool, t.max_players, t.registered_players, t.status,
                 t.created_by_admin_id, t.created_at, t.updated_at,
-                (tr.id IS NOT NULL) AS is_registered
+                t.refund_full_minutes, t.refund_half_minutes,
+                g.full_refund_minutes AS global_full_refund_minutes,
+                g.half_refund_minutes AS global_half_refund_minutes,
+                (tr.id IS NOT NULL) AS is_registered,
+                COALESCE(tp.paid_at, tp.created_at) AS paid_at,
+                tp.amount_minor AS payment_amount_minor,
+                tp.currency AS payment_currency
          FROM tournaments t
          LEFT JOIN tournament_registrations tr
            ON tr.tournament_id = t.id AND tr.user_id = $1
+         LEFT JOIN tournament_payments tp
+           ON tp.tournament_id = t.id AND tp.user_id = $1 AND tp.status = 'paid'
+         LEFT JOIN tournament_refund_rules g
+           ON g.scope = 'global'
          WHERE t.status IN ('live', 'upcoming', 'completed')
          ORDER BY
            CASE t.status WHEN 'live' THEN 0 WHEN 'upcoming' THEN 1 ELSE 2 END,
@@ -151,18 +465,23 @@ export async function listPublicTournaments(
         [userId]
       )
     : await query(
-        `SELECT id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
-                max_players, registered_players, status, created_by_admin_id, created_at, updated_at,
+        `SELECT t.id, t.name, t.format, t.time_control, t.time_class, t.starts_at, t.entry_fee, t.prize_pool,
+                t.max_players, t.registered_players, t.status, t.created_by_admin_id, t.created_at, t.updated_at,
+                t.refund_full_minutes, t.refund_half_minutes,
+                g.full_refund_minutes AS global_full_refund_minutes,
+                g.half_refund_minutes AS global_half_refund_minutes,
                 false AS is_registered
-         FROM tournaments
-         WHERE status IN ('live', 'upcoming', 'completed')
+         FROM tournaments t
+         LEFT JOIN tournament_refund_rules g
+           ON g.scope = 'global'
+         WHERE t.status IN ('live', 'upcoming', 'completed')
          ORDER BY
-           CASE status WHEN 'live' THEN 0 WHEN 'upcoming' THEN 1 ELSE 2 END,
-           CASE WHEN status = 'completed' THEN starts_at END DESC,
-           starts_at ASC`
+           CASE t.status WHEN 'live' THEN 0 WHEN 'upcoming' THEN 1 ELSE 2 END,
+           CASE WHEN t.status = 'completed' THEN t.starts_at END DESC,
+           t.starts_at ASC`
       );
 
-  return (res.rows as DbTournamentRow[]).map(serializeTournament);
+  return (res.rows as DbTournamentRow[]).map((row) => serializeTournament(row));
 }
 
 /**
@@ -171,10 +490,14 @@ export async function listPublicTournaments(
 export async function getTournamentById(id: string): Promise<TournamentRecord> {
   assertValidUuid(id);
   const res = await query(
-    `SELECT id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
-            max_players, registered_players, status, created_by_admin_id, created_at, updated_at
-     FROM tournaments
-     WHERE id = $1
+    `SELECT t.id, t.name, t.format, t.time_control, t.time_class, t.starts_at, t.entry_fee, t.prize_pool,
+            t.max_players, t.registered_players, t.status, t.created_by_admin_id, t.created_at, t.updated_at,
+            t.refund_full_minutes, t.refund_half_minutes,
+            g.full_refund_minutes AS global_full_refund_minutes,
+            g.half_refund_minutes AS global_half_refund_minutes
+     FROM tournaments t
+     LEFT JOIN tournament_refund_rules g ON g.scope = 'global'
+     WHERE t.id = $1
      LIMIT 1`,
     [id]
   );
@@ -200,6 +523,14 @@ export async function createTournament(
       ? input.prizePool
       : input.entryFee * input.maxPlayers;
 
+  const hasCustomRule =
+    typeof input.refundFullMinutes === "number" &&
+    typeof input.refundHalfMinutes === "number";
+  const refundFullMinutes = hasCustomRule ? input.refundFullMinutes! : null;
+  const refundHalfMinutes = hasCustomRule ? input.refundHalfMinutes! : null;
+
+  const globalRule = await getGlobalRefundRule();
+
   const res = await query(
     `INSERT INTO tournaments (
        name,
@@ -212,10 +543,11 @@ export async function createTournament(
        max_players,
        registered_players,
        status,
-       created_by_admin_id
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10)
-     RETURNING id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
-               max_players, registered_players, status, created_by_admin_id, created_at, updated_at`,
+       created_by_admin_id,
+       refund_full_minutes,
+       refund_half_minutes
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, $11, $12)
+     RETURNING ${TOURNAMENT_RETURNING_COLUMNS}`,
     [
       input.name.trim(),
       input.format,
@@ -227,10 +559,12 @@ export async function createTournament(
       input.maxPlayers,
       input.status ?? "upcoming",
       adminId,
+      refundFullMinutes,
+      refundHalfMinutes,
     ]
   );
 
-  return serializeTournament(res.rows[0] as DbTournamentRow);
+  return serializeTournament(res.rows[0] as DbTournamentRow, globalRule);
 }
 
 export interface UpdateTournamentWithRefundsResult {
@@ -251,9 +585,10 @@ async function refundAndExpireTournamentPayments(
   const paidRes = await client.query<{
     id: string;
     user_id: string;
+    amount_minor: number;
     stripe_payment_intent_id: string | null;
   }>(
-    `SELECT id, user_id, stripe_payment_intent_id
+    `SELECT id, user_id, amount_minor, stripe_payment_intent_id
      FROM tournament_payments
      WHERE tournament_id = $1 AND status = 'paid'
      FOR UPDATE`,
@@ -285,6 +620,9 @@ async function refundAndExpireTournamentPayments(
       `UPDATE tournament_payments
        SET status = 'refunded',
            stripe_refund_id = $1,
+           refund_amount_minor = amount_minor,
+           refund_percentage = 100,
+           refund_tier = 'full',
            failure_reason = $2,
            refunded_at = CURRENT_TIMESTAMP,
            updated_at = CURRENT_TIMESTAMP
@@ -337,9 +675,10 @@ export async function updateTournamentWithRefunds(
   try {
     await client.query("BEGIN");
 
+    const globalRule = await getGlobalRefundRule(client);
+
     const existingRes = await client.query<DbTournamentRow>(
-      `SELECT id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
-              max_players, registered_players, status, created_by_admin_id, created_at, updated_at
+      `SELECT ${TOURNAMENT_RETURNING_COLUMNS}
        FROM tournaments
        WHERE id = $1
        FOR UPDATE`,
@@ -349,7 +688,7 @@ export async function updateTournamentWithRefunds(
     if (!existingRow) {
       throw new TournamentServiceError(404, "Tournament not found");
     }
-    const existing = serializeTournament(existingRow);
+    const existing = serializeTournament(existingRow, globalRule);
 
     const nextName = input.name !== undefined ? input.name.trim() : existing.name;
     const nextFormat = input.format ?? existing.format;
@@ -363,6 +702,19 @@ export async function updateTournamentWithRefunds(
     const nextPrizePool = input.prizePool ?? existing.prizePool;
     const nextMaxPlayers = input.maxPlayers ?? existing.maxPlayers;
     const nextStatus = input.status ?? existing.status;
+
+    let nextRefundFull = existing.refundFullMinutes;
+    let nextRefundHalf = existing.refundHalfMinutes;
+    if (input.refundFullMinutes === null && input.refundHalfMinutes === null) {
+      nextRefundFull = null;
+      nextRefundHalf = null;
+    } else if (
+      typeof input.refundFullMinutes === "number" &&
+      typeof input.refundHalfMinutes === "number"
+    ) {
+      nextRefundFull = input.refundFullMinutes;
+      nextRefundHalf = input.refundHalfMinutes;
+    }
 
     if (existing.status === "cancelled" && nextStatus !== "cancelled") {
       throw new TournamentServiceError(
@@ -404,10 +756,11 @@ export async function updateTournamentWithRefunds(
            max_players = $8,
            registered_players = $9,
            status = $10,
+           refund_full_minutes = $11,
+           refund_half_minutes = $12,
            updated_at = CURRENT_TIMESTAMP
-       WHERE id = $11
-       RETURNING id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
-                 max_players, registered_players, status, created_by_admin_id, created_at, updated_at`,
+       WHERE id = $13
+       RETURNING ${TOURNAMENT_RETURNING_COLUMNS}`,
       [
         nextName,
         nextFormat,
@@ -419,13 +772,15 @@ export async function updateTournamentWithRefunds(
         nextMaxPlayers,
         nextRegisteredPlayers,
         nextStatus,
+        nextRefundFull,
+        nextRefundHalf,
         id,
       ]
     );
 
     await client.query("COMMIT");
     return {
-      tournament: serializeTournament(res.rows[0]),
+      tournament: serializeTournament(res.rows[0], globalRule),
       refundedCount,
     };
   } catch (err) {
@@ -492,6 +847,11 @@ export interface WithdrawTournamentResult {
   tournament: TournamentRecord;
   refunded: boolean;
   refundId: string | null;
+  refundTier: RefundTier;
+  refundPercentage: 100 | 50 | 0;
+  refundAmountMinor: number;
+  currency: string;
+  paymentForfeited: boolean;
 }
 
 /**
@@ -510,9 +870,10 @@ export async function registerPlayerForTournament(
   try {
     await client.query("BEGIN");
 
+    const globalRule = await getGlobalRefundRule(client);
+
     const tourneyRes = await client.query<DbTournamentRow>(
-      `SELECT id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
-              max_players, registered_players, status, created_by_admin_id, created_at, updated_at
+      `SELECT ${TOURNAMENT_RETURNING_COLUMNS}
        FROM tournaments
        WHERE id = $1
        FOR UPDATE`,
@@ -557,14 +918,44 @@ export async function registerPlayerForTournament(
        SET registered_players = registered_players + 1,
            updated_at = CURRENT_TIMESTAMP
        WHERE id = $1
-       RETURNING id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
-                 max_players, registered_players, status, created_by_admin_id, created_at, updated_at,
+       RETURNING ${TOURNAMENT_RETURNING_COLUMNS},
                  true AS is_registered`,
       [tournamentId]
     );
 
+    let paidAt: Date | string | null = null;
+    let paymentAmountMinor: number | null = null;
+    let paymentCurrency: string | null = null;
+
+    if (options.paymentId) {
+      const payRes = await client.query<{
+        paid_at: Date | string | null;
+        amount_minor: number;
+        currency: string;
+      }>(
+        `SELECT COALESCE(paid_at, created_at) AS paid_at, amount_minor, currency
+         FROM tournament_payments
+         WHERE id = $1 AND status = 'paid'
+         LIMIT 1`,
+        [options.paymentId]
+      );
+      if (payRes.rows[0]) {
+        paidAt = payRes.rows[0].paid_at;
+        paymentAmountMinor = Number(payRes.rows[0].amount_minor);
+        paymentCurrency = payRes.rows[0].currency;
+      }
+    }
+
     await client.query("COMMIT");
-    return serializeTournament(updatedRes.rows[0]);
+    return serializeTournament(
+      {
+        ...updatedRes.rows[0],
+        paid_at: paidAt,
+        payment_amount_minor: paymentAmountMinor,
+        payment_currency: paymentCurrency,
+      },
+      globalRule
+    );
   } catch (err) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw err;
@@ -573,31 +964,36 @@ export async function registerPlayerForTournament(
   }
 }
 
-async function refundPaidRegistrationIfPresent(
+interface ActivePaymentForRefundRow {
+  id: string;
+  status: string;
+  amount_minor: number;
+  currency: string;
+  stripe_payment_intent_id: string | null;
+  effective_paid_at: Date | string;
+  db_now: Date | string;
+}
+
+async function lockActivePaymentForRegistration(
   client: PoolClient,
   tournamentId: string,
   userId: string,
-  paymentId: string | null,
-  refundFn: typeof refundStripePaymentIntent
-): Promise<{ refunded: boolean; refundId: string | null }> {
+  paymentId: string | null
+): Promise<ActivePaymentForRefundRow | null> {
   const paymentRes = paymentId
-    ? await client.query<{
-        id: string;
-        status: string;
-        stripe_payment_intent_id: string | null;
-      }>(
-        `SELECT id, status, stripe_payment_intent_id
+    ? await client.query<ActivePaymentForRefundRow>(
+        `SELECT id, status, amount_minor, currency, stripe_payment_intent_id,
+                COALESCE(paid_at, created_at) AS effective_paid_at,
+                CURRENT_TIMESTAMP AS db_now
          FROM tournament_payments
          WHERE id = $1
          FOR UPDATE`,
         [paymentId]
       )
-    : await client.query<{
-        id: string;
-        status: string;
-        stripe_payment_intent_id: string | null;
-      }>(
-        `SELECT id, status, stripe_payment_intent_id
+    : await client.query<ActivePaymentForRefundRow>(
+        `SELECT id, status, amount_minor, currency, stripe_payment_intent_id,
+                COALESCE(paid_at, created_at) AS effective_paid_at,
+                CURRENT_TIMESTAMP AS db_now
          FROM tournament_payments
          WHERE tournament_id = $1 AND user_id = $2 AND status = 'paid'
          ORDER BY paid_at DESC NULLS LAST, created_at DESC
@@ -606,9 +1002,89 @@ async function refundPaidRegistrationIfPresent(
         [tournamentId, userId]
       );
 
-  const paymentRow = paymentRes.rows[0];
-  if (!paymentRow || paymentRow.status !== "paid") {
-    return { refunded: false, refundId: null };
+  const row = paymentRes.rows[0];
+  if (!row || row.status !== "paid") {
+    return null;
+  }
+  return row;
+}
+
+async function refundPaidRegistrationIfPresent(
+  client: PoolClient,
+  tournamentId: string,
+  userId: string,
+  paymentId: string | null,
+  effectiveRule: EffectiveRefundRule,
+  refundFn: typeof refundStripePaymentIntent,
+  nowMsOverride?: number
+): Promise<{
+  refunded: boolean;
+  refundId: string | null;
+  refundTier: RefundTier;
+  refundPercentage: 100 | 50 | 0;
+  refundAmountMinor: number;
+  currency: string;
+  paymentForfeited: boolean;
+}> {
+  const paymentRow = await lockActivePaymentForRegistration(
+    client,
+    tournamentId,
+    userId,
+    paymentId
+  );
+  if (!paymentRow) {
+    return {
+      refunded: false,
+      refundId: null,
+      refundTier: "none",
+      refundPercentage: 0,
+      refundAmountMinor: 0,
+      currency: "inr",
+      paymentForfeited: false,
+    };
+  }
+
+  const paidAtMs = new Date(paymentRow.effective_paid_at).valueOf();
+  const evalNowMs =
+    typeof nowMsOverride === "number"
+      ? nowMsOverride
+      : new Date(paymentRow.db_now).valueOf();
+
+  const eligibility = evaluateRefundEligibility({
+    amountMinor: Number(paymentRow.amount_minor),
+    paidAtMs,
+    nowMs: evalNowMs,
+    fullRefundMinutes: effectiveRule.fullRefundMinutes,
+    halfRefundMinutes: effectiveRule.halfRefundMinutes,
+  });
+
+  if (eligibility.tier === "none" || eligibility.refundAmountMinor <= 0) {
+    // Transition away from 'paid' so uq_tournament_payments_active_paid permits future re-entry
+    // and admin tournament cancellation does not refund already-forfeited withdrawals.
+    await client.query(
+      `UPDATE tournament_payments
+       SET status = 'forfeited',
+           refund_amount_minor = 0,
+           refund_percentage = 0,
+           refund_tier = 'none',
+           failure_reason = $1,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2`,
+      [
+        `Withdrew after ${effectiveRule.halfRefundMinutes}-minute refund window (no refund)`,
+        paymentRow.id,
+      ]
+    );
+
+    return {
+      refunded: false,
+      refundId: null,
+      refundTier: "none",
+      refundPercentage: 0,
+      refundAmountMinor: 0,
+      currency: paymentRow.currency,
+      paymentForfeited: true,
+    };
   }
 
   if (!paymentRow.stripe_payment_intent_id) {
@@ -621,11 +1097,17 @@ async function refundPaidRegistrationIfPresent(
   const refund = await refundFn({
     paymentIntentId: paymentRow.stripe_payment_intent_id,
     idempotencyKey: `withdraw_refund_${paymentRow.id}`,
+    ...(eligibility.tier === "half"
+      ? { amountMinor: eligibility.refundAmountMinor }
+      : {}),
     reason: "requested_by_customer",
     metadata: {
       tournamentId,
       userId,
       paymentId: paymentRow.id,
+      refundTier: eligibility.tier,
+      refundPercentage: String(eligibility.refundPercentage),
+      refundAmountMinor: String(eligibility.refundAmountMinor),
     },
   });
 
@@ -633,23 +1115,166 @@ async function refundPaidRegistrationIfPresent(
     `UPDATE tournament_payments
      SET status = 'refunded',
          stripe_refund_id = $1,
+         refund_amount_minor = $2,
+         refund_percentage = $3,
+         refund_tier = $4,
          refunded_at = CURRENT_TIMESTAMP,
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $2`,
-    [refund.id, paymentRow.id]
+     WHERE id = $5`,
+    [
+      refund.id,
+      eligibility.refundAmountMinor,
+      eligibility.refundPercentage,
+      eligibility.tier,
+      paymentRow.id,
+    ]
   );
 
-  return { refunded: true, refundId: refund.id };
+  return {
+    refunded: true,
+    refundId: refund.id,
+    refundTier: eligibility.tier,
+    refundPercentage: eligibility.refundPercentage,
+    refundAmountMinor: eligibility.refundAmountMinor,
+    currency: paymentRow.currency,
+    paymentForfeited: false,
+  };
+}
+
+/**
+ * Compute authoritative refund preview for an enrolled player by comparing
+ * `CURRENT_TIMESTAMP` against `tournament_payments.paid_at`.
+ */
+export async function getTournamentRefundPreview(
+  tournamentId: string,
+  userId: string,
+  options: { nowMs?: number } = {}
+): Promise<TournamentRefundPreview> {
+  assertValidUuid(tournamentId);
+  assertValidUuid(userId, "User ID");
+
+  const globalRule = await getGlobalRefundRule();
+
+  const tourneyRes = await query(
+    `SELECT ${TOURNAMENT_RETURNING_COLUMNS}
+     FROM tournaments
+     WHERE id = $1
+     LIMIT 1`,
+    [tournamentId]
+  );
+  const tourneyRow = tourneyRes.rows[0] as DbTournamentRow | undefined;
+  if (!tourneyRow) {
+    throw new TournamentServiceError(404, "Tournament not found");
+  }
+
+  const effectiveRule = resolveEffectiveRefundRule(tourneyRow, globalRule);
+
+  const regRes = await query(
+    `SELECT id, payment_id
+     FROM tournament_registrations
+     WHERE tournament_id = $1 AND user_id = $2
+     LIMIT 1`,
+    [tournamentId, userId]
+  );
+  const regRow = regRes.rows[0] as { id: string; payment_id: string | null } | undefined;
+  if (!regRow) {
+    throw new TournamentServiceError(404, "You are not registered for this tournament");
+  }
+
+  const paymentRes = regRow.payment_id
+    ? await query(
+        `SELECT status, amount_minor, currency,
+                COALESCE(paid_at, created_at) AS effective_paid_at,
+                CURRENT_TIMESTAMP AS db_now
+         FROM tournament_payments
+         WHERE id = $1
+         LIMIT 1`,
+        [regRow.payment_id]
+      )
+    : await query(
+        `SELECT status, amount_minor, currency,
+                COALESCE(paid_at, created_at) AS effective_paid_at,
+                CURRENT_TIMESTAMP AS db_now
+         FROM tournament_payments
+         WHERE tournament_id = $1 AND user_id = $2 AND status = 'paid'
+         ORDER BY paid_at DESC NULLS LAST, created_at DESC
+         LIMIT 1`,
+        [tournamentId, userId]
+      );
+
+  const paymentRow = paymentRes.rows[0] as
+    | {
+        status: string;
+        amount_minor: number;
+        currency: string;
+        effective_paid_at: Date | string;
+        db_now: Date | string;
+      }
+    | undefined;
+
+  if (!paymentRow || paymentRow.status !== "paid") {
+    const nowIso = new Date(options.nowMs ?? Date.now()).toISOString();
+    return {
+      tournamentId,
+      isPaid: false,
+      amountMinor: 0,
+      currency: "inr",
+      paidAt: null,
+      evaluatedAt: nowIso,
+      elapsedMinutes: 0,
+      fullRefundMinutes: effectiveRule.fullRefundMinutes,
+      halfRefundMinutes: effectiveRule.halfRefundMinutes,
+      ruleSource: effectiveRule.source,
+      tier: "none",
+      refundPercentage: 0,
+      refundAmountMinor: 0,
+      fullDeadlineAt: null,
+      halfDeadlineAt: null,
+    };
+  }
+
+  const paidAtMs = new Date(paymentRow.effective_paid_at).valueOf();
+  const evalNowMs =
+    typeof options.nowMs === "number"
+      ? options.nowMs
+      : new Date(paymentRow.db_now).valueOf();
+
+  const eligibility = evaluateRefundEligibility({
+    amountMinor: Number(paymentRow.amount_minor),
+    paidAtMs,
+    nowMs: evalNowMs,
+    fullRefundMinutes: effectiveRule.fullRefundMinutes,
+    halfRefundMinutes: effectiveRule.halfRefundMinutes,
+  });
+
+  return {
+    tournamentId,
+    isPaid: true,
+    amountMinor: Number(paymentRow.amount_minor),
+    currency: (paymentRow.currency || "inr").toLowerCase(),
+    paidAt: new Date(paidAtMs).toISOString(),
+    evaluatedAt: new Date(evalNowMs).toISOString(),
+    elapsedMinutes: Number((eligibility.elapsedMs / 60_000).toFixed(2)),
+    fullRefundMinutes: effectiveRule.fullRefundMinutes,
+    halfRefundMinutes: effectiveRule.halfRefundMinutes,
+    ruleSource: effectiveRule.source,
+    tier: eligibility.tier,
+    refundPercentage: eligibility.refundPercentage,
+    refundAmountMinor: eligibility.refundAmountMinor,
+    fullDeadlineAt: eligibility.fullDeadlineAt,
+    halfDeadlineAt: eligibility.halfDeadlineAt,
+  };
 }
 
 /**
  * Withdraw an authenticated player's registration from an upcoming tournament atomically,
- * automatically issuing a Stripe refund when the entry was paid.
+ * evaluating `tournament_payments.paid_at` against the effective refund rule to issue
+ * a 100% full refund, 50% half refund, or 0% no-refund withdrawal.
  */
 export async function unregisterPlayerFromTournament(
   tournamentId: string,
   userId: string,
-  options: { refundFn?: typeof refundStripePaymentIntent } = {}
+  options: { refundFn?: typeof refundStripePaymentIntent; nowMs?: number } = {}
 ): Promise<WithdrawTournamentResult> {
   assertValidUuid(tournamentId);
   assertValidUuid(userId, "User ID");
@@ -659,9 +1284,10 @@ export async function unregisterPlayerFromTournament(
   try {
     await client.query("BEGIN");
 
+    const globalRule = await getGlobalRefundRule(client);
+
     const tourneyRes = await client.query<DbTournamentRow>(
-      `SELECT id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
-              max_players, registered_players, status, created_by_admin_id, created_at, updated_at
+      `SELECT ${TOURNAMENT_RETURNING_COLUMNS}
        FROM tournaments
        WHERE id = $1
        FOR UPDATE`,
@@ -692,12 +1318,15 @@ export async function unregisterPlayerFromTournament(
       throw new TournamentServiceError(404, "You are not registered for this tournament");
     }
 
-    const { refunded, refundId } = await refundPaidRegistrationIfPresent(
+    const effectiveRule = resolveEffectiveRefundRule(row, globalRule);
+    const refundOutcome = await refundPaidRegistrationIfPresent(
       client,
       tournamentId,
       userId,
       regRow.payment_id,
-      refundFn
+      effectiveRule,
+      refundFn,
+      options.nowMs
     );
 
     await client.query(`DELETE FROM tournament_registrations WHERE id = $1`, [regRow.id]);
@@ -707,17 +1336,21 @@ export async function unregisterPlayerFromTournament(
        SET registered_players = GREATEST(0, registered_players - 1),
            updated_at = CURRENT_TIMESTAMP
        WHERE id = $1
-       RETURNING id, name, format, time_control, time_class, starts_at, entry_fee, prize_pool,
-                 max_players, registered_players, status, created_by_admin_id, created_at, updated_at,
+       RETURNING ${TOURNAMENT_RETURNING_COLUMNS},
                  false AS is_registered`,
       [tournamentId]
     );
 
     await client.query("COMMIT");
     return {
-      tournament: serializeTournament(updatedRes.rows[0]),
-      refunded,
-      refundId,
+      tournament: serializeTournament(updatedRes.rows[0], globalRule),
+      refunded: refundOutcome.refunded,
+      refundId: refundOutcome.refundId,
+      refundTier: refundOutcome.refundTier,
+      refundPercentage: refundOutcome.refundPercentage,
+      refundAmountMinor: refundOutcome.refundAmountMinor,
+      currency: refundOutcome.currency,
+      paymentForfeited: refundOutcome.paymentForfeited,
     };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => undefined);

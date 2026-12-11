@@ -1,18 +1,20 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, ChevronDown, Loader2, Upload } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertCircle, ChevronDown, Loader2, Scale, Upload } from "lucide-react";
 import TournamentAdminLayout from "../../components/Sidebar/TournamentAdminLayout";
 import { queryKeys } from "../../lib/queryClient";
 import {
   applyTournamentChangeToCaches,
   broadcastTournamentChange,
   invalidateTournamentCaches,
+  TOURNAMENT_QUERY_OPTIONS,
 } from "../../lib/tournamentCache";
 import {
   createAdminTournament,
   deriveClientTimeClass,
   fetchAdminTournaments,
+  fetchGlobalRefundRule,
   formatInr,
   formatTimeClassLabel,
   TOURNAMENT_FORMATS,
@@ -31,8 +33,21 @@ export const CreateTournament: React.FC = () => {
   const [startTime, setStartTime] = useState("");
   const [entryFee, setEntryFee] = useState("");
   const [maxPlayers, setMaxPlayers] = useState("");
+  const [useGlobalRule, setUseGlobalRule] = useState(true);
+  const [draftFullMins, setDraftFullMins] = useState<string | null>(null);
+  const [draftHalfMins, setDraftHalfMins] = useState<string | null>(null);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const globalRuleQuery = useQuery({
+    queryKey: queryKeys.globalRefundRule(),
+    queryFn: fetchGlobalRefundRule,
+    ...TOURNAMENT_QUERY_OPTIONS,
+  });
+  const globalRule = globalRuleQuery.data;
+
+  const customFullMins = draftFullMins ?? String(globalRule?.fullRefundMinutes ?? 15);
+  const customHalfMins = draftHalfMins ?? String(globalRule?.halfRefundMinutes ?? 60);
 
   const timeClassLabel = useMemo(
     () => formatTimeClassLabel(deriveClientTimeClass(timeControl)),
@@ -128,6 +143,31 @@ export const CreateTournament: React.FC = () => {
       return;
     }
 
+    let refundFullMinutes: number | undefined;
+    let refundHalfMinutes: number | undefined;
+    if (!useGlobalRule) {
+      if (customFullMins.trim() === "" || customHalfMins.trim() === "") {
+        setErrorMsg("Please enter both Custom Full Refund (X mins) and Half Refund (Y mins).");
+        return;
+      }
+      const parsedFull = Number(customFullMins);
+      const parsedHalf = Number(customHalfMins);
+      if (!Number.isInteger(parsedFull) || parsedFull < 0 || parsedFull > 525600) {
+        setErrorMsg("Custom Full Refund Window (X mins) must be a whole number >= 0.");
+        return;
+      }
+      if (!Number.isInteger(parsedHalf) || parsedHalf < 0 || parsedHalf > 525600) {
+        setErrorMsg("Custom Half Refund Deadline (Y mins) must be a whole number >= 0.");
+        return;
+      }
+      if (parsedHalf < parsedFull) {
+        setErrorMsg("Half Refund Deadline (Y mins) must be greater than or equal to Full Refund Window (X mins).");
+        return;
+      }
+      refundFullMinutes = parsedFull;
+      refundHalfMinutes = parsedHalf;
+    }
+
     await createTournamentMutation
       .mutateAsync({
         name: trimmedName,
@@ -136,6 +176,9 @@ export const CreateTournament: React.FC = () => {
         startsAt: combinedDate.toISOString(),
         entryFee: parsedFee,
         maxPlayers: parsedMaxPlayers,
+        ...(refundFullMinutes !== undefined && refundHalfMinutes !== undefined
+          ? { refundFullMinutes, refundHalfMinutes }
+          : {}),
       })
       .catch(() => undefined);
   };
@@ -327,6 +370,108 @@ export const CreateTournament: React.FC = () => {
                   className="w-full h-11 rounded-xl bg-[#080b11] border border-zinc-800 focus:border-cyan-500/60 focus:ring-1 focus:ring-cyan-500/20 px-4 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none transition"
                 />
               </div>
+            </div>
+
+            {/* Refund Rule Selection */}
+            <div className="rounded-xl bg-[#080b11] border border-zinc-800/90 p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Scale className="h-4 w-4 text-cyan-400" />
+                  <span className="text-xs font-semibold text-zinc-200">
+                    Withdrawal Refund Rule
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUseGlobalRule(true);
+                      setErrorMsg(null);
+                    }}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                      useGlobalRule
+                        ? "bg-cyan-500/15 border-cyan-500/50 text-cyan-300"
+                        : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    Global ({globalRule?.fullRefundMinutes ?? 15}m /{" "}
+                    {globalRule?.halfRefundMinutes ?? 60}m)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUseGlobalRule(false);
+                      setErrorMsg(null);
+                    }}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                      !useGlobalRule
+                        ? "bg-cyan-500/15 border-cyan-500/50 text-cyan-300"
+                        : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    Custom Rule
+                  </button>
+                </div>
+              </div>
+
+              {useGlobalRule ? (
+                <p className="text-[11px] text-zinc-400">
+                  Uses the global policy from the <strong className="text-zinc-300">Rule</strong> tab: 100% refund &le;{" "}
+                  {globalRule?.fullRefundMinutes ?? 15} mins, 50% refund up to{" "}
+                  {globalRule?.halfRefundMinutes ?? 60} mins, 0% afterwards.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                  <div>
+                    <label
+                      htmlFor="create-full-refund-mins"
+                      className="block text-[11px] font-medium text-zinc-300 mb-1.5"
+                    >
+                      Full Refund Before (X mins)
+                    </label>
+                    <input
+                      id="create-full-refund-mins"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      value={customFullMins}
+                      onChange={(e) => {
+                        const val = e.target.value.trim();
+                        if (/^\d*$/.test(val)) {
+                          setDraftFullMins(val);
+                          setErrorMsg(null);
+                        }
+                      }}
+                      placeholder="15"
+                      className="w-full h-10 rounded-xl bg-[#0c101a] border border-zinc-800 focus:border-cyan-500/60 px-3.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="create-half-refund-mins"
+                      className="block text-[11px] font-medium text-zinc-300 mb-1.5"
+                    >
+                      Half Refund Before (Y mins)
+                    </label>
+                    <input
+                      id="create-half-refund-mins"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      value={customHalfMins}
+                      onChange={(e) => {
+                        const val = e.target.value.trim();
+                        if (/^\d*$/.test(val)) {
+                          setDraftHalfMins(val);
+                          setErrorMsg(null);
+                        }
+                      }}
+                      placeholder="60"
+                      className="w-full h-10 rounded-xl bg-[#0c101a] border border-zinc-800 focus:border-cyan-500/60 px-3.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Footer Action Bar */}

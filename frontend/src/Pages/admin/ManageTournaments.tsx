@@ -23,6 +23,7 @@ import {
 import {
   deleteAdminTournament,
   fetchAdminTournaments,
+  fetchGlobalRefundRule,
   formatInr,
   formatTimeClassLabel,
   TOURNAMENT_FORMATS,
@@ -78,6 +79,9 @@ interface EditFormState {
   maxPlayers: string;
   registeredPlayers: number;
   status: TournamentStatus;
+  useGlobalRule: boolean;
+  refundFullMinutes: string;
+  refundHalfMinutes: string;
 }
 
 export const ManageTournaments: React.FC = () => {
@@ -97,6 +101,13 @@ export const ManageTournaments: React.FC = () => {
     queryFn: fetchAdminTournaments,
     ...TOURNAMENT_QUERY_OPTIONS,
   });
+
+  const globalRuleQuery = useQuery({
+    queryKey: queryKeys.globalRefundRule(),
+    queryFn: fetchGlobalRefundRule,
+    ...TOURNAMENT_QUERY_OPTIONS,
+  });
+  const globalRule = globalRuleQuery.data;
 
   const tournaments = tournamentsQuery.data ?? [];
   const loading =
@@ -183,6 +194,7 @@ export const ManageTournaments: React.FC = () => {
   const openEditModal = (t: TournamentItem) => {
     setEditError(null);
     setConfirmingDelete(false);
+    const isCustom = t.effectiveRefundRule?.source === "custom";
     setEditing({
       id: t.id,
       name: t.name,
@@ -195,6 +207,17 @@ export const ManageTournaments: React.FC = () => {
       maxPlayers: String(t.maxPlayers),
       registeredPlayers: t.registeredPlayers,
       status: t.status,
+      useGlobalRule: !isCustom,
+      refundFullMinutes: String(
+        isCustom
+          ? t.effectiveRefundRule.fullRefundMinutes
+          : (globalRule?.fullRefundMinutes ?? 15)
+      ),
+      refundHalfMinutes: String(
+        isCustom
+          ? t.effectiveRefundRule.halfRefundMinutes
+          : (globalRule?.halfRefundMinutes ?? 60)
+      ),
     });
   };
 
@@ -242,6 +265,36 @@ export const ManageTournaments: React.FC = () => {
       return;
     }
 
+    let refundFullMinutes: number | null = null;
+    let refundHalfMinutes: number | null = null;
+    if (!editing.useGlobalRule) {
+      if (
+        editing.refundFullMinutes.trim() === "" ||
+        editing.refundHalfMinutes.trim() === ""
+      ) {
+        setEditError("Please enter both Full Refund (X mins) and Half Refund (Y mins).");
+        return;
+      }
+      const fullNum = Number(editing.refundFullMinutes);
+      const halfNum = Number(editing.refundHalfMinutes);
+      if (!Number.isInteger(fullNum) || fullNum < 0 || fullNum > 525600) {
+        setEditError("Full Refund Window (X mins) must be a whole number >= 0.");
+        return;
+      }
+      if (!Number.isInteger(halfNum) || halfNum < 0 || halfNum > 525600) {
+        setEditError("Half Refund Deadline (Y mins) must be a whole number >= 0.");
+        return;
+      }
+      if (halfNum < fullNum) {
+        setEditError(
+          "Half Refund Deadline (Y mins) must be greater than or equal to Full Refund Window (X mins)."
+        );
+        return;
+      }
+      refundFullMinutes = fullNum;
+      refundHalfMinutes = halfNum;
+    }
+
     await updateTournamentMutation
       .mutateAsync({
         id: editing.id,
@@ -254,6 +307,8 @@ export const ManageTournaments: React.FC = () => {
           entryFee: entryFeeNum,
           maxPlayers: maxPlayersNum,
           status: editing.status,
+          refundFullMinutes,
+          refundHalfMinutes,
         },
       })
       .catch(() => undefined);
@@ -348,19 +403,26 @@ export const ManageTournaments: React.FC = () => {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[680px]">
+              <table className="w-full text-left border-collapse min-w-[780px]">
                 <thead>
                   <tr className="border-b border-zinc-800/80 bg-[#0f1420]/80 text-xs font-medium text-zinc-400">
                     <th className="py-4 px-6">Tournament Name</th>
                     <th className="py-4 px-5">Format</th>
                     <th className="py-4 px-5">Prize Pool (₹)</th>
                     <th className="py-4 px-5">Entry Fee (₹)</th>
+                    <th className="py-4 px-5">Refund Rule</th>
                     <th className="py-4 px-5">Players</th>
                     <th className="py-4 px-6 text-right">Edit Tournament</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-800/70">
-                  {tournaments.map((t) => (
+                  {tournaments.map((t) => {
+                    const rule = t.effectiveRefundRule ?? {
+                      fullRefundMinutes: globalRule?.fullRefundMinutes ?? 15,
+                      halfRefundMinutes: globalRule?.halfRefundMinutes ?? 60,
+                      source: "global" as const,
+                    };
+                    return (
                     <tr
                       key={t.id}
                       className="hover:bg-zinc-800/25 transition-colors"
@@ -401,6 +463,23 @@ export const ManageTournaments: React.FC = () => {
                         {t.entryFee === 0 ? "Free" : formatInr(t.entryFee)}
                       </td>
 
+                      <td className="py-4.5 px-5">
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                              rule.source === "custom"
+                                ? "bg-cyan-500/15 border-cyan-500/35 text-cyan-300"
+                                : "bg-zinc-800/70 border-zinc-700/70 text-zinc-400"
+                            }`}
+                          >
+                            {rule.source === "custom" ? "Custom" : "Global"}
+                          </span>
+                          <span className="text-zinc-300 tabular-nums">
+                            {rule.fullRefundMinutes}m / {rule.halfRefundMinutes}m
+                          </span>
+                        </div>
+                      </td>
+
                       <td className="py-4.5 px-5 text-sm font-semibold text-zinc-200 tabular-nums">
                         {t.registeredPlayers} / {t.maxPlayers}
                       </td>
@@ -416,7 +495,8 @@ export const ManageTournaments: React.FC = () => {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -675,6 +755,103 @@ export const ManageTournaments: React.FC = () => {
                     className="w-full h-10 rounded-xl bg-[#080b11] border border-zinc-800 focus:border-cyan-500/60 px-3.5 text-sm text-zinc-100 outline-none"
                   />
                 </div>
+              </div>
+
+              {/* Refund Rule Override */}
+              <div className="rounded-xl bg-[#080b11] border border-zinc-800/90 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-zinc-200">
+                    Withdrawal Refund Rule
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditing((prev) =>
+                          prev ? { ...prev, useGlobalRule: true } : prev
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                        editing.useGlobalRule
+                          ? "bg-cyan-500/15 border-cyan-500/50 text-cyan-300"
+                          : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      Use Global ({globalRule?.fullRefundMinutes ?? 15}m /{" "}
+                      {globalRule?.halfRefundMinutes ?? 60}m)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditing((prev) =>
+                          prev ? { ...prev, useGlobalRule: false } : prev
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                        !editing.useGlobalRule
+                          ? "bg-cyan-500/15 border-cyan-500/50 text-cyan-300"
+                          : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      Custom Override
+                    </button>
+                  </div>
+                </div>
+
+                {!editing.useGlobalRule && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="edit-refund-full"
+                        className="block text-[11px] font-medium text-zinc-300 mb-1"
+                      >
+                        Full Refund Before (X mins)
+                      </label>
+                      <input
+                        id="edit-refund-full"
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={editing.refundFullMinutes}
+                        onChange={(e) => {
+                          const val = e.target.value.trim();
+                          if (/^\d*$/.test(val)) {
+                            setEditing((prev) =>
+                              prev ? { ...prev, refundFullMinutes: val } : prev
+                            );
+                          }
+                        }}
+                        placeholder="15"
+                        className="w-full h-9 rounded-lg bg-[#0c101a] border border-zinc-800 focus:border-cyan-500/60 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="edit-refund-half"
+                        className="block text-[11px] font-medium text-zinc-300 mb-1"
+                      >
+                        Half Refund Before (Y mins)
+                      </label>
+                      <input
+                        id="edit-refund-half"
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={editing.refundHalfMinutes}
+                        onChange={(e) => {
+                          const val = e.target.value.trim();
+                          if (/^\d*$/.test(val)) {
+                            setEditing((prev) =>
+                              prev ? { ...prev, refundHalfMinutes: val } : prev
+                            );
+                          }
+                        }}
+                        placeholder="60"
+                        className="w-full h-9 rounded-lg bg-[#0c101a] border border-zinc-800 focus:border-cyan-500/60 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               {(editing.status === "cancelled" || confirmingDelete) &&

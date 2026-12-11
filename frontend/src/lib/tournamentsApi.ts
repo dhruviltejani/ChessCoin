@@ -8,6 +8,45 @@ export type TournamentFormat =
 
 export type TournamentTimeClass = "bullet" | "blitz" | "rapid" | "classical";
 export type TournamentStatus = "upcoming" | "live" | "completed" | "cancelled";
+export type RefundTier = "full" | "half" | "none";
+
+export interface GlobalRefundRule {
+  id: string;
+  fullRefundMinutes: number;
+  halfRefundMinutes: number;
+  updatedByAdminId: string | null;
+  updatedAt: string;
+}
+
+export interface EffectiveRefundRule {
+  fullRefundMinutes: number;
+  halfRefundMinutes: number;
+  source: "custom" | "global";
+}
+
+export interface EnrollmentPaymentSummary {
+  paidAt: string;
+  amountMinor: number;
+  currency: string;
+}
+
+export interface TournamentRefundPreview {
+  tournamentId: string;
+  isPaid: boolean;
+  amountMinor: number;
+  currency: string;
+  paidAt: string | null;
+  evaluatedAt: string;
+  elapsedMinutes: number;
+  fullRefundMinutes: number;
+  halfRefundMinutes: number;
+  ruleSource: "custom" | "global";
+  tier: RefundTier;
+  refundPercentage: 100 | 50 | 0;
+  refundAmountMinor: number;
+  fullDeadlineAt: string | null;
+  halfDeadlineAt: string | null;
+}
 
 export const TOURNAMENT_FORMATS: TournamentFormat[] = [
   "Swiss System",
@@ -52,7 +91,11 @@ export interface TournamentItem {
   createdByAdminId: string | null;
   createdAt: string;
   updatedAt: string;
+  refundFullMinutes: number | null;
+  refundHalfMinutes: number | null;
+  effectiveRefundRule: EffectiveRefundRule;
   isRegistered?: boolean;
+  enrollmentPayment?: EnrollmentPaymentSummary | null;
 }
 
 export interface CreateTournamentPayload {
@@ -64,6 +107,8 @@ export interface CreateTournamentPayload {
   maxPlayers: number;
   prizePool?: number;
   status?: TournamentStatus;
+  refundFullMinutes?: number | null;
+  refundHalfMinutes?: number | null;
 }
 
 export interface UpdateTournamentPayload {
@@ -75,10 +120,43 @@ export interface UpdateTournamentPayload {
   prizePool?: number;
   maxPlayers?: number;
   status?: TournamentStatus;
+  refundFullMinutes?: number | null;
+  refundHalfMinutes?: number | null;
 }
 
 export function formatInr(amount: number): string {
   return `₹${new Intl.NumberFormat("en-IN").format(Math.max(0, Math.round(amount)))}`;
+}
+
+export function formatMinorCurrency(amountMinor: number, currency = "inr"): string {
+  const safeMinor = Math.max(0, Math.round(amountMinor));
+  const major = safeMinor / 100;
+  const isWhole = safeMinor % 100 === 0;
+  const formatted = new Intl.NumberFormat("en-IN", {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(major);
+  return currency.toLowerCase() === "inr"
+    ? `₹${formatted}`
+    : `${formatted} ${currency.toUpperCase()}`;
+}
+
+export function formatRefundRuleSummary(rule: {
+  fullRefundMinutes: number;
+  halfRefundMinutes: number;
+}): string {
+  const x = Math.max(0, rule.fullRefundMinutes);
+  const y = Math.max(x, rule.halfRefundMinutes);
+  if (x === 0 && y === 0) {
+    return "Non-refundable entry fee (0% refund after payment).";
+  }
+  if (x === 0) {
+    return `50% half refund within ${y} min${y === 1 ? "" : "s"} of payment; no refund after ${y} min${y === 1 ? "" : "s"}.`;
+  }
+  if (x === y) {
+    return `100% full refund within ${x} min${x === 1 ? "" : "s"} of payment; no refund after ${x} min${x === 1 ? "" : "s"}.`;
+  }
+  return `100% full refund before ${x} min${x === 1 ? "" : "s"}, 50% half refund between ${x}–${y} mins, and no refund after ${y} mins of payment.`;
 }
 
 export function formatTimeClassLabel(timeClass: TournamentTimeClass): string {
@@ -161,6 +239,60 @@ export async function deleteAdminTournament(id: string): Promise<string> {
     throw new Error(data?.message || "Failed to delete tournament");
   }
   return data.message || "Tournament deleted";
+}
+
+export async function fetchGlobalRefundRule(): Promise<GlobalRefundRule> {
+  const res = await apiFetch("/api/v1/admin/tournaments/rules/global");
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success || !data?.rule) {
+    throw new Error(data?.message || "Failed to load global refund rule");
+  }
+  return data.rule as GlobalRefundRule;
+}
+
+export async function updateGlobalRefundRule(payload: {
+  fullRefundMinutes: number;
+  halfRefundMinutes: number;
+}): Promise<{ rule: GlobalRefundRule; message: string }> {
+  const res = await apiFetch("/api/v1/admin/tournaments/rules/global", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success || !data?.rule) {
+    throw new Error(data?.message || "Failed to update global refund rule");
+  }
+  return {
+    rule: data.rule as GlobalRefundRule,
+    message: data.message || "Global refund rule updated",
+  };
+}
+
+export async function updateAdminTournamentRule(
+  id: string,
+  payload: {
+    useGlobal: boolean;
+    fullRefundMinutes?: number | null;
+    halfRefundMinutes?: number | null;
+  }
+): Promise<{ tournament: TournamentItem; message: string }> {
+  const res = await apiFetch(
+    `/api/v1/admin/tournaments/${encodeURIComponent(id)}/rule`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success || !data?.tournament) {
+    throw new Error(data?.message || "Failed to update tournament rule");
+  }
+  return {
+    tournament: data.tournament as TournamentItem,
+    message: data.message || "Tournament refund rule updated",
+  };
 }
 
 export async function fetchPublicTournaments(): Promise<TournamentItem[]> {
@@ -250,9 +382,34 @@ export async function registerForTournament(
   };
 }
 
+export interface WithdrawTournamentResponse {
+  tournament: TournamentItem;
+  message: string;
+  refunded: boolean;
+  refundTier: RefundTier;
+  refundPercentage: 100 | 50 | 0;
+  refundAmountMinor: number;
+  currency: string;
+  paymentForfeited: boolean;
+  refundId?: string;
+}
+
+export async function fetchTournamentRefundPreview(
+  id: string
+): Promise<TournamentRefundPreview> {
+  const res = await apiFetch(
+    `/api/v1/tournaments/${encodeURIComponent(id)}/refund-preview`
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success || !data?.preview) {
+    throw new Error(data?.message || "Failed to evaluate refund eligibility");
+  }
+  return data.preview as TournamentRefundPreview;
+}
+
 export async function withdrawFromTournament(
   id: string
-): Promise<{ tournament: TournamentItem; message: string }> {
+): Promise<WithdrawTournamentResponse> {
   const res = await apiFetch(`/api/v1/tournaments/${encodeURIComponent(id)}/register`, {
     method: "DELETE",
   });
@@ -263,5 +420,12 @@ export async function withdrawFromTournament(
   return {
     tournament: data.tournament as TournamentItem,
     message: data.message || "Registration cancelled",
+    refunded: Boolean(data.refunded),
+    refundTier: (data.refundTier ?? "none") as RefundTier,
+    refundPercentage: (data.refundPercentage ?? 0) as 100 | 50 | 0,
+    refundAmountMinor: Number(data.refundAmountMinor ?? 0),
+    currency: String(data.currency ?? "inr"),
+    paymentForfeited: Boolean(data.paymentForfeited),
+    refundId: data.refundId as string | undefined,
   };
 }
