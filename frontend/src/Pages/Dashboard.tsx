@@ -28,13 +28,14 @@ import {
 } from "lucide-react";
 import Sidebar from "../components/Sidebar/Sidebar";
 import BotAvatar from "../components/chess/BotAvatar";
+import RatingMomentumChart from "@/components/dashboard/RatingMomentumChart";
+import WinRatioGaugeChart from "@/components/dashboard/WinRatioGaugeChart";
 import { CHESS_BOTS } from "../data/chessBots";
 import { useCurrentPlayer } from "../hooks/useAuth";
 import {
   copyHistoryPgn,
   fetchDashboardStats,
   fetchGameHistory,
-  type DashboardStatsResponse,
   type TimeClass,
 } from "../lib/gamesApi";
 import {
@@ -95,153 +96,6 @@ const QuickPlayCard: React.FC<QuickPlayCardProps> = ({
     </div>
   </div>
 );
-
-interface CircularGaugeProps {
-  percentage: number;
-  color: string;
-  label: string;
-}
-
-const CircularGauge: React.FC<CircularGaugeProps> = ({
-  percentage,
-  color,
-  label,
-}) => {
-  const clamped = Math.max(0, Math.min(100, percentage));
-  const radius = 24;
-  const circumference = 2 * Math.PI * radius;
-  const strokeDashoffset = circumference - (clamped / 100) * circumference;
-
-  return (
-    <div className="flex flex-col items-center flex-1">
-      <div className="relative w-16 h-16 flex items-center justify-center">
-        <svg className="w-16 h-16 -rotate-90" viewBox="0 0 60 60">
-          <circle
-            cx="30"
-            cy="30"
-            r={radius}
-            fill="none"
-            stroke="#161c2b"
-            strokeWidth="5"
-          />
-          <circle
-            cx="30"
-            cy="30"
-            r={radius}
-            fill="none"
-            stroke={color}
-            strokeWidth="5"
-            strokeDasharray={circumference}
-            strokeDashoffset={strokeDashoffset}
-            strokeLinecap="round"
-          />
-        </svg>
-        <span className="absolute text-xs font-extrabold text-white">
-          {clamped}%
-        </span>
-      </div>
-      <span className="text-[9px] font-bold text-zinc-400 uppercase tracking-wider text-center mt-2 leading-tight">
-        {label}
-      </span>
-    </div>
-  );
-};
-
-interface MomentumSparklineProps {
-  points: DashboardStatsResponse["ratingMomentum"];
-}
-
-const MomentumSparkline: React.FC<MomentumSparklineProps> = ({ points }) => {
-  if (points.length === 0) {
-    return (
-      <div className="w-full pt-2 space-y-2">
-        <svg viewBox="0 0 240 44" className="w-full h-10 overflow-visible">
-          <line
-            x1="4"
-            y1="22"
-            x2="236"
-            y2="22"
-            stroke="#27272a"
-            strokeWidth="2"
-            strokeDasharray="4 4"
-            strokeLinecap="round"
-          />
-        </svg>
-        <p className="text-[11px] text-zinc-500">
-          Play rated PvP matches to track your rating momentum.
-        </p>
-      </div>
-    );
-  }
-
-  const width = 240;
-  const padX = 6;
-  const topY = 8;
-  const bottomY = 46;
-  const spanX = width - padX * 2;
-  const spanY = bottomY - topY;
-
-  const ratings = points.map((p) => p.newRating);
-  const minR = Math.min(...ratings);
-  const maxR = Math.max(...ratings);
-  const rangeR = maxR - minR;
-
-  const coords = points.map((p, idx) => {
-    const x =
-      points.length === 1
-        ? width - padX
-        : padX + (idx / (points.length - 1)) * spanX;
-    const y =
-      rangeR === 0
-        ? topY + spanY / 2
-        : bottomY - ((p.newRating - minR) / rangeR) * spanY;
-    return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)) };
-  });
-
-  const lineCoords =
-    coords.length === 1 ? [{ x: padX, y: coords[0].y }, coords[0]] : coords;
-  const linePath = lineCoords
-    .map((pt, i) => `${i === 0 ? "M" : "L"} ${pt.x},${pt.y}`)
-    .join(" ");
-  const areaPath = `${linePath} L ${lineCoords[lineCoords.length - 1].x},55 L ${lineCoords[0].x},55 Z`;
-
-  const firstRating = points[0].oldRating;
-  const lastRating = points[points.length - 1].newRating;
-  const isPositive = lastRating >= firstRating;
-  const strokeColor = isPositive ? "#10b981" : "#f43f5e";
-  const dotColor = isPositive ? "#34d399" : "#fb7185";
-  const lastPt = lineCoords[lineCoords.length - 1];
-
-  return (
-    <div className="w-full pt-2 space-y-1">
-      <svg viewBox="0 0 240 55" className="w-full h-12 overflow-visible">
-        <defs>
-          <linearGradient id="sparkline-grad" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor={strokeColor} stopOpacity="0.25" />
-            <stop offset="100%" stopColor={strokeColor} stopOpacity="0.0" />
-          </linearGradient>
-        </defs>
-        <path d={areaPath} fill="url(#sparkline-grad)" />
-        <path
-          d={linePath}
-          fill="none"
-          stroke={strokeColor}
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <circle cx={lastPt.x} cy={lastPt.y} r="5" fill={strokeColor} fillOpacity="0.3" className="animate-ping" />
-        <circle cx={lastPt.x} cy={lastPt.y} r="3.5" fill={dotColor} />
-      </svg>
-      <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400">
-        <span>Start: {firstRating}</span>
-        <span className={isPositive ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
-          Latest: {lastRating}
-        </span>
-      </div>
-    </div>
-  );
-};
 
 // --- MAIN DASHBOARD COMPONENT ---
 
@@ -1407,14 +1261,14 @@ export const Dashboard = () => {
                     <TrendingUp className="h-4 w-4 text-cyan-400" />
                   </div>
 
-                  {/* 3 Circular Gauges */}
+                  {/* 3 Radial Ratio Gauges (shadcn RadialBarChart) */}
                   <div className="flex items-center justify-between gap-2 pt-1">
-                    <CircularGauge
+                    <WinRatioGaugeChart
                       percentage={summary?.winRate ?? 0}
                       color="#00bcd4"
                       label="WIN RATE"
                     />
-                    <CircularGauge
+                    <WinRatioGaugeChart
                       percentage={
                         summary?.avgAccuracy !== null && summary?.avgAccuracy !== undefined
                           ? Math.round(summary.avgAccuracy)
@@ -1423,19 +1277,19 @@ export const Dashboard = () => {
                       color="#f59e0b"
                       label="AVG ACCURACY"
                     />
-                    <CircularGauge
+                    <WinRatioGaugeChart
                       percentage={summary?.nonLossRate ?? 0}
                       color="#06b6d4"
                       label="UNBEATEN"
                     />
                   </div>
 
-                  {/* Sparkline Rating Momentum */}
+                  {/* Rating Momentum Area Chart (shadcn AreaChart) */}
                   <div className="pt-4 border-t border-zinc-800/80">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
                       RATING MOMENTUM (LAST 10 MATCHES)
                     </span>
-                    <MomentumSparkline points={dashboardStats?.ratingMomentum ?? []} />
+                    <RatingMomentumChart points={dashboardStats?.ratingMomentum ?? []} />
                   </div>
                 </div>
               </div>
