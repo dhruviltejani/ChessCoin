@@ -1,18 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Chess, type Square } from "chess.js";
 import { Chessboard, defaultPieces } from "react-chessboard";
 import { decodeTCN } from "chess-tcn";
 import {
   ArrowLeft,
-  Clock,
   Copy,
   Eye,
   Flag,
-  Flame,
   Handshake,
-  Hourglass,
   Link2,
   Loader2,
   Menu,
@@ -21,7 +18,6 @@ import {
   Users,
   Wifi,
   WifiOff,
-  Zap,
 } from "lucide-react";
 import Sidebar from "../components/Sidebar/Sidebar";
 import PlayerCard from "../components/chess/PlayerCard";
@@ -35,10 +31,7 @@ import { useMoveNavigationKeys } from "../hooks/useMoveNavigationKeys";
 import { useMovePlayback } from "../hooks/useMovePlayback";
 import { useOutsideClick } from "../hooks/useOutsideClick";
 import {
-  createChallengeGame,
-  fetchActivePvpGame,
   fetchLivePvpGame,
-  fetchMyRatings,
   joinChallengeGame,
   type GamePresenceSnapshot,
   type PvpGameSnapshot,
@@ -47,17 +40,8 @@ import { usePvpSocket } from "../hooks/usePvpSocket";
 import { buildClientPgn, copyTextToClipboard, type ClientGameResult } from "../lib/pgn";
 import { queryKeys } from "../lib/queryClient";
 
-const TIME_PRESETS = [
-  { tc: "60+0", label: "1+0", category: "Bullet", timeClass: "bullet" as const, Icon: Flame },
-  { tc: "180+0", label: "3+0", category: "Blitz", timeClass: "blitz" as const, Icon: Zap },
-  { tc: "180+2", label: "3+2", category: "Blitz", timeClass: "blitz" as const, Icon: Zap },
-  { tc: "600+0", label: "10+0", category: "Rapid", timeClass: "rapid" as const, Icon: Clock },
-  { tc: "1800+0", label: "30+0", category: "Classical", timeClass: "classical" as const, Icon: Hourglass },
-];
-
 export const PvpPlayPage: React.FC = () => {
   const { gameId } = useParams<{ gameId?: string }>();
-  const [searchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -68,30 +52,7 @@ export const PvpPlayPage: React.FC = () => {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [confirmResign, setConfirmResign] = useState(false);
 
-  // Lobby state (ratings & active ongoing match cached via React Query)
-  const initialTc = searchParams.get("tc") || "180+0";
-  const [selectedTc, setSelectedTc] = useState(initialTc);
-  const [rated, setRated] = useState(true);
-  const [isSearchingQueue, setIsSearchingQueue] = useState(false);
-  const [lobbyError, setLobbyError] = useState<string | null>(null);
-
   const activeGameQueryKey = queryKeys.activePvpGame(userId || "anon");
-
-  const ratingsQuery = useQuery({
-    queryKey: queryKeys.myRatings(userId || "anon"),
-    queryFn: fetchMyRatings,
-    enabled: Boolean(authToken) && !gameId,
-  });
-
-  const activeGameQuery = useQuery({
-    queryKey: activeGameQueryKey,
-    queryFn: fetchActivePvpGame,
-    enabled: Boolean(authToken) && !gameId,
-    staleTime: 15_000,
-  });
-
-  const ratings = ratingsQuery.data ?? null;
-  const activeOngoingGame = authToken ? (activeGameQuery.data ?? null) : null;
 
   // Live Match state
   const [rawSnapshot, setRawSnapshot] = useState<PvpGameSnapshot | null>(null);
@@ -250,8 +211,6 @@ export const PvpPlayPage: React.FC = () => {
     isSubmittingMove,
     updateSyncedSequence,
     syncCurrentGame,
-    joinQueue,
-    leaveQueue,
     sendMove,
     offerDraw,
     respondDraw,
@@ -264,7 +223,6 @@ export const PvpPlayPage: React.FC = () => {
       applyIncomingSnapshot(snap, source);
     },
     onMatchFound: (snap) => {
-      setIsSearchingQueue(false);
       setShowGameOverModal(false);
       queryClient.setQueryData(activeGameQueryKey, snap);
       queryClient.setQueryData(queryKeys.livePvpGame(snap.gameId), snap);
@@ -282,13 +240,8 @@ export const PvpPlayPage: React.FC = () => {
         prev?.gameId === clearedGameId ? null : prev
       );
     },
-    onQueueJoined: () => {
-      setIsSearchingQueue(true);
-      setLobbyError(null);
-    },
-    onQueueLeft: () => {
-      setIsSearchingQueue(false);
-    },
+    onQueueJoined: () => undefined,
+    onQueueLeft: () => undefined,
     onPresenceUpdate: (presence) => {
       setGamePresence(presence);
     },
@@ -301,12 +254,8 @@ export const PvpPlayPage: React.FC = () => {
       }
       setMatchError(reason);
     },
-    onSocketError: (message, isConnErr) => {
-      if (isConnErr) {
-        setLobbyError(message);
-      } else {
-        setMatchError(message);
-      }
+    onSocketError: (message) => {
+      setMatchError(message);
     },
   });
 
@@ -600,34 +549,6 @@ export const PvpPlayPage: React.FC = () => {
     return () => clearTimeout(timer);
   }, [confirmResign]);
 
-  const handleJoinQueue = () => {
-    if (!authToken) {
-      navigate("/signin");
-      return;
-    }
-    setLobbyError(null);
-    joinQueue(selectedTc, rated);
-  };
-
-  const handleLeaveQueue = () => {
-    leaveQueue();
-    setIsSearchingQueue(false);
-  };
-
-  const createChallengeMutation = useMutation({
-    mutationFn: createChallengeGame,
-    onMutate: () => {
-      setLobbyError(null);
-    },
-    onSuccess: (challenge) => {
-      setShowGameOverModal(false);
-      navigate(challenge.invitePath, { state: location.state });
-    },
-    onError: (err) => {
-      setLobbyError(err instanceof Error ? err.message : "Failed to create challenge");
-    },
-  });
-
   const acceptChallengeMutation = useMutation({
     mutationFn: joinChallengeGame,
     onMutate: () => {
@@ -643,23 +564,7 @@ export const PvpPlayPage: React.FC = () => {
     },
   });
 
-  const isCreatingChallenge = createChallengeMutation.isPending;
   const isJoiningChallenge = acceptChallengeMutation.isPending;
-
-  const handleCreateChallenge = async () => {
-    if (!authToken) {
-      navigate("/signin");
-      return;
-    }
-    if (createChallengeMutation.isPending) return;
-    await createChallengeMutation
-      .mutateAsync({
-        timeControl: selectedTc,
-        rated,
-        preferredColor: "random",
-      })
-      .catch(() => undefined);
-  };
 
   const handleAcceptChallenge = async () => {
     if (!gameId) return;
@@ -729,6 +634,10 @@ export const PvpPlayPage: React.FC = () => {
     return true;
   }, [snapshot, reconstructed.moves]);
 
+  if (!gameId) {
+    return <Navigate to="/play" replace state={location.state} />;
+  }
+
   return (
     <div className="flex h-screen w-full bg-[#07090e] text-white overflow-hidden selection:bg-cyan-500/30 selection:text-cyan-200 font-sans">
       <div className="hidden md:flex shrink-0">
@@ -778,11 +687,11 @@ export const PvpPlayPage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => navigate(gameId ? "/pvp" : "/dashboard", { state: location.state })}
+              onClick={() => navigate("/play", { state: location.state })}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-zinc-800 bg-[#121622] text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              <span>{gameId ? "PvP Lobby" : "Dashboard"}</span>
+              <span>Play</span>
             </button>
             <div className="flex items-center gap-2">
               <Swords className="h-4 w-4 text-cyan-400" />
@@ -824,144 +733,11 @@ export const PvpPlayPage: React.FC = () => {
           </div>
         </header>
 
-        {/* LOBBY VIEW (/pvp) */}
-        {!gameId ? (
-          <div className="flex-1 p-4 sm:p-5 lg:px-6 lg:py-6 max-w-[1280px] w-full space-y-6">
-            {!authToken && (
-              <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 flex items-center justify-between gap-4">
-                <p className="text-xs sm:text-sm text-amber-200">
-                  Sign in to play rated real-time PvP matches and update your Elo ratings.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => navigate("/signin")}
-                  className="px-4 py-2 rounded-xl bg-[#00bcd4] text-zinc-950 text-xs font-bold cursor-pointer shrink-0"
-                >
-                  Sign In
-                </button>
-              </div>
-            )}
-
-            {activeOngoingGame && (
-              <div className="rounded-2xl border border-cyan-500/40 bg-cyan-500/10 p-4 flex items-center justify-between gap-4">
-                <div>
-                  <p className="text-sm font-bold text-white">Active Match in Progress</p>
-                  <p className="text-xs text-cyan-200">
-                    {activeOngoingGame.white.name} vs {activeOngoingGame.black.name} ({activeOngoingGame.timeControl})
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigate(`/pvp/${activeOngoingGame.gameId}`, { state: location.state })}
-                  className="px-4 py-2 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs font-bold cursor-pointer"
-                >
-                  Rejoin Match
-                </button>
-              </div>
-            )}
-
-            <div className="rounded-3xl bg-[#0c101a]/95 border border-zinc-800/80 p-6 shadow-2xl space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h1 className="text-xl sm:text-2xl font-black text-white">
-                    Play Real-Time Rated Chess
-                  </h1>
-                  <p className="text-xs sm:text-sm text-zinc-400 mt-1">
-                    Server-authoritative clocks, instant reconnect, and live Elo rating updates.
-                  </p>
-                </div>
-
-                <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-semibold cursor-pointer self-start">
-                  <input
-                    type="checkbox"
-                    checked={rated}
-                    onChange={(e) => setRated(e.target.checked)}
-                    className="accent-cyan-400"
-                  />
-                  <span>{rated ? "Rated Match" : "Casual Match"}</span>
-                </label>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                {TIME_PRESETS.map(({ tc, label, category, timeClass, Icon }) => {
-                  const isSelected = selectedTc === tc;
-                  const classRating = ratings?.[timeClass]?.rating;
-                  return (
-                    <button
-                      key={tc}
-                      type="button"
-                      disabled={isSearchingQueue}
-                      onClick={() => setSelectedTc(tc)}
-                      className={`rounded-2xl p-3.5 text-left border transition cursor-pointer ${
-                        isSelected
-                          ? "bg-cyan-500/15 border-cyan-400 shadow-lg shadow-cyan-500/10"
-                          : "bg-[#111726]/80 border-zinc-800 hover:border-zinc-700"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold uppercase text-cyan-400">{category}</span>
-                        <Icon className="h-3.5 w-3.5 text-cyan-400" />
-                      </div>
-                      <div className="text-2xl font-black text-white mt-1.5">{label}</div>
-                      {classRating !== undefined && (
-                        <div className="text-[11px] text-zinc-400 mt-1 font-mono">
-                          Elo: {classRating}
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {lobbyError && (
-                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-                  {lobbyError}
-                </div>
-              )}
-
-              <div className="flex flex-col sm:flex-row gap-3 pt-2">
-                {isSearchingQueue ? (
-                  <button
-                    type="button"
-                    onClick={handleLeaveQueue}
-                    className="flex-1 py-3 px-5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Searching {selectedTc} opponent... (Cancel)</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleJoinQueue}
-                    className="flex-1 py-3 px-5 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 cursor-pointer"
-                  >
-                    <Swords className="h-4 w-4" />
-                    <span>Find Match ({selectedTc})</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  disabled={isCreatingChallenge || isSearchingQueue}
-                  onClick={() => void handleCreateChallenge()}
-                  className="py-3 px-5 rounded-xl border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                >
-                  {isCreatingChallenge ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Link2 className="h-4 w-4 text-cyan-400" />
-                  )}
-                  <span>Create Challenge Link</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : (
-          /* LIVE MATCH ROOM (/pvp/:gameId) */
-          <div
-            ref={matchWorkspaceRef}
-            className="flex-1 min-h-0 flex flex-col lg:flex-row items-center justify-center gap-5 xl:gap-7 p-3 sm:p-4 lg:py-4 lg:px-6"
-          >
+        {/* LIVE MATCH ROOM (/pvp/:gameId) */}
+        <div
+          ref={matchWorkspaceRef}
+          className="flex-1 min-h-0 flex flex-col lg:flex-row items-center justify-center gap-5 xl:gap-7 p-3 sm:p-4 lg:py-4 lg:px-6"
+        >
             {!snapshot ? (
               <div className="flex flex-col items-center gap-3 text-zinc-400">
                 <Loader2 className="h-7 w-7 animate-spin text-cyan-400" />
@@ -1103,7 +879,7 @@ export const PvpPlayPage: React.FC = () => {
                           reviewLabel="Review Match"
                           newMatchLabel="New Match"
                           onReview={() => navigate(`/games/${snapshot.gameId}`)}
-                          onNewMatch={() => navigate("/pvp", { state: location.state })}
+                          onNewMatch={() => navigate("/play", { state: location.state })}
                           onClose={() => setShowGameOverModal(false)}
                         />
                       )}
@@ -1250,8 +1026,7 @@ export const PvpPlayPage: React.FC = () => {
                 </div>
               </>
             )}
-          </div>
-        )}
+        </div>
       </div>
     </div>
   );

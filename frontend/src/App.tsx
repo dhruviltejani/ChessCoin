@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { GoogleOAuthProvider } from "@react-oauth/google";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { AuthProvider } from "./context/AuthProvider";
@@ -29,6 +29,11 @@ import TournamentRule from "./Pages/admin/TournamentRule";
 
 const GOOGLE_CLIENT_ID =
   import.meta.env.VITE_GOOGLE_CLIENT_ID || "chesscoin-app.apps.googleusercontent.com";
+
+function PvpLobbyRedirect() {
+  const location = useLocation();
+  return <Navigate to={`/play${location.search}`} replace state={location.state} />;
+}
 
 function App() {
   return (
@@ -74,7 +79,7 @@ function App() {
               <Route path="/settings" element={<Dashboard />} />
               <Route path="/play" element={<PlayPage />} />
               <Route path="/board" element={<PlayBoardPage />} />
-              <Route path="/pvp" element={<PvpPlayPage />} />
+              <Route path="/pvp" element={<PvpLobbyRedirect />} />
               <Route path="/pvp/:gameId" element={<PvpPlayPage />} />
               <Route path="/bots" element={<BotsPage />} />
               <Route path="/explorer" element={<ExplorerPage />} />

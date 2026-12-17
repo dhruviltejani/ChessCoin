@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   keepPreviousData,
@@ -7,16 +7,12 @@ import {
 } from "@tanstack/react-query";
 import {
   ArrowRight,
-  ArrowUpRight,
   Award,
   BarChart2,
   Bot,
   Check,
-  Clock,
   Copy,
   Eye,
-  Flame,
-  Hourglass,
   Loader2,
   Menu,
   RotateCcw,
@@ -27,9 +23,26 @@ import {
   Zap,
 } from "lucide-react";
 import Sidebar from "../components/Sidebar/Sidebar";
-import BotAvatar from "../components/chess/BotAvatar";
+import ChessBotCard from "@/components/dashboard/ChessBotCard";
+import QuickPlayCard from "@/components/dashboard/QuickPlayCard";
+import {
+  TIME_CLASS_META,
+  TIME_CLASS_ORDER,
+} from "@/components/dashboard/timeClassMeta";
 import RatingMomentumChart from "@/components/dashboard/RatingMomentumChart";
 import WinRatioGaugeChart from "@/components/dashboard/WinRatioGaugeChart";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemGroup,
+  ItemMedia,
+  ItemTitle,
+} from "@/components/ui/item";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
 import { CHESS_BOTS } from "../data/chessBots";
 import { useCurrentPlayer } from "../hooks/useAuth";
 import {
@@ -45,57 +58,6 @@ import {
 } from "../lib/tournamentsApi";
 import { TOURNAMENT_QUERY_OPTIONS } from "../lib/tournamentCache";
 import { queryKeys } from "../lib/queryClient";
-
-// --- SUB-COMPONENTS FOR DASHBOARD ---
-
-interface QuickPlayCardProps {
-  category: string;
-  tagColor: string;
-  time: string;
-  description: string;
-  rating: number;
-  delta: string;
-  onClick?: () => void;
-}
-
-const QuickPlayCard: React.FC<QuickPlayCardProps> = ({
-  category,
-  tagColor,
-  time,
-  description,
-  rating,
-  delta,
-  onClick,
-}) => (
-  <div
-    onClick={onClick}
-    className="rounded-2xl bg-[#0c101a]/90 border border-zinc-800/80 hover:border-zinc-700/80 hover:bg-[#111726]/90 p-4 flex flex-col justify-between transition-all duration-200 group cursor-pointer shadow-lg hover:shadow-cyan-500/5 relative"
-  >
-    <div>
-      <div className="flex items-center justify-between">
-        <span className={`text-[11px] font-bold tracking-wider uppercase ${tagColor}`}>
-          {category}
-        </span>
-        <div className="p-1.5 rounded-lg bg-[#141926] text-zinc-400 group-hover:text-cyan-300 group-hover:bg-cyan-500/10 transition-colors">
-          <ArrowUpRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-        </div>
-      </div>
-      <div className="my-2.5">
-        <div className="text-2xl sm:text-3xl font-black text-white leading-none tracking-tight">
-          {time}
-        </div>
-        <div className="text-[11px] font-semibold text-zinc-400 mt-1">min</div>
-      </div>
-      <p className="text-[11px] text-zinc-400 leading-snug line-clamp-2">
-        {description}
-      </p>
-    </div>
-    <div className="mt-3.5 pt-2.5 border-t border-zinc-800/60 flex items-center justify-between text-[11px]">
-      <span className="text-zinc-400 font-medium">Rating: {rating}</span>
-      <span className="text-emerald-400 font-semibold">{delta}</span>
-    </div>
-  </div>
-);
 
 // --- MAIN DASHBOARD COMPONENT ---
 
@@ -429,42 +391,22 @@ export const Dashboard = () => {
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-                    <QuickPlayCard
-                      category="BULLET"
-                      tagColor="text-cyan-400"
-                      time="1"
-                      description="Fast & high-intensity reflex calculation"
-                      rating={ratings?.bullet.rating ?? 1200}
-                      delta={`${ratings?.bullet.winsCount ?? 0}W`}
-                      onClick={() => navigate("/pvp?tc=60+0", { state: location.state })}
-                    />
-                    <QuickPlayCard
-                      category="BLITZ"
-                      tagColor="text-amber-400"
-                      time="3"
-                      description="Fast competitive tactical games"
-                      rating={ratings?.blitz.rating ?? 1200}
-                      delta={`${ratings?.blitz.winsCount ?? 0}W`}
-                      onClick={() => navigate("/pvp?tc=180+0", { state: location.state })}
-                    />
-                    <QuickPlayCard
-                      category="RAPID"
-                      tagColor="text-emerald-400"
-                      time="10"
-                      description="Balanced strategic & positional play"
-                      rating={ratings?.rapid.rating ?? 1200}
-                      delta={`${ratings?.rapid.winsCount ?? 0}W`}
-                      onClick={() => navigate("/pvp?tc=600+0", { state: location.state })}
-                    />
-                    <QuickPlayCard
-                      category="CLASSICAL"
-                      tagColor="text-sky-400"
-                      time="30"
-                      description="Deep intellectual calculation & endgames"
-                      rating={ratings?.classical.rating ?? 1200}
-                      delta={`${ratings?.classical.winsCount ?? 0}W`}
-                      onClick={() => navigate("/pvp?tc=1800+0", { state: location.state })}
-                    />
+                    {TIME_CLASS_ORDER.map((timeClass) => {
+                      const meta = TIME_CLASS_META[timeClass];
+                      return (
+                        <QuickPlayCard
+                          key={timeClass}
+                          timeClass={timeClass}
+                          rating={ratings?.[timeClass]?.rating ?? 1200}
+                          onClick={() =>
+                            navigate(
+                              `/play?mode=${timeClass}&tc=${encodeURIComponent(meta.quickTc)}`,
+                              { state: location.state }
+                            )
+                          }
+                        />
+                      );
+                    })}
                   </div>
                 </section>
 
@@ -477,21 +419,23 @@ export const Dashboard = () => {
                         PLAY VS CHESS BOTS
                       </h2>
                     </div>
-                    <button
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="sm"
                       onClick={() => handleNavigateTab("bots")}
-                      className="text-xs font-semibold text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer transition"
+                      className="h-auto px-2 py-1 text-xs font-semibold text-cyan-400 hover:bg-cyan-500/10 hover:text-cyan-300 cursor-pointer"
                     >
                       <span>Bot Arena</span>
                       <ArrowRight className="h-3.5 w-3.5" />
-                    </button>
+                    </Button>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
                     {CHESS_BOTS.map((bot) => (
-                      <button
+                      <ChessBotCard
                         key={bot.id}
-                        type="button"
+                        bot={bot}
                         onClick={() =>
                           navigate("/board", {
                             state: {
@@ -501,36 +445,7 @@ export const Dashboard = () => {
                             },
                           })
                         }
-                        className={`text-left rounded-2xl bg-[#0c101a]/90 border ${bot.borderClass} hover:bg-[#111726]/90 p-3.5 flex flex-col justify-between transition-all duration-200 group cursor-pointer shadow-lg`}
-                      >
-                        <div>
-                          <div className="flex items-center justify-between gap-2 mb-2.5">
-                            <span
-                              className={`px-2 py-0.5 rounded-md text-[9px] font-extrabold uppercase tracking-wider border ${bot.badgeBgClass} ${bot.badgeTextClass}`}
-                            >
-                              {bot.tierLabel}
-                            </span>
-                            <span className="text-[10px] font-mono font-bold text-zinc-400">
-                              {bot.rating}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2.5">
-                            <BotAvatar bot={bot} size="sm" />
-                            <div className="min-w-0">
-                              <div className="text-xs sm:text-sm font-bold text-white truncate">
-                                {bot.name}
-                              </div>
-                              <div className="text-[10px] text-zinc-400 truncate">
-                                {bot.title}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                        <div className="mt-3 pt-2 border-t border-zinc-800/60 flex items-center justify-between text-[11px] text-cyan-400 font-semibold group-hover:text-cyan-300">
-                          <span>Challenge</span>
-                          <Swords className="w-3.5 h-3.5" />
-                        </div>
-                      </button>
+                      />
                     ))}
                   </div>
                 </section>
@@ -792,26 +707,26 @@ export const Dashboard = () => {
                       </h2>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      {/* Time Class Filter Pills */}
-                      <div className="flex items-center gap-1 bg-[#0c101a] border border-zinc-800/80 rounded-xl p-0.5 text-[10px] font-semibold">
-                        {(["", "bullet", "blitz", "rapid", "classical"] as const).map((tc) => (
-                          <button
-                            key={tc || "all"}
-                            type="button"
-                            onClick={() => {
-                              setPgnExportError(null);
-                              setSelectedTimeClass(tc);
-                            }}
-                            className={`px-2 py-1 rounded-lg capitalize transition cursor-pointer ${
-                              selectedTimeClass === tc
-                                ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
-                                : "text-zinc-400 hover:text-white"
-                            }`}
-                          >
-                            {tc || "All"}
-                          </button>
-                        ))}
-                      </div>
+                      {/* Time Class Filter Tabs */}
+                      <Tabs
+                        value={selectedTimeClass || "all"}
+                        onValueChange={(value) => {
+                          setPgnExportError(null);
+                          setSelectedTimeClass(value === "all" ? "" : (value as TimeClass));
+                        }}
+                      >
+                        <TabsList className="group-data-horizontal/tabs:h-auto bg-[#0c101a] border border-zinc-800/80 rounded-xl p-0.5">
+                          {(["all", ...TIME_CLASS_ORDER] as const).map((tc) => (
+                            <TabsTrigger
+                              key={tc}
+                              value={tc}
+                              className="px-2 py-1 rounded-lg text-[10px] font-semibold text-zinc-400 hover:text-white data-active:border-cyan-500/30 data-active:bg-cyan-500/20 data-active:text-cyan-300 dark:data-active:border-cyan-500/30 dark:data-active:bg-cyan-500/20 dark:data-active:text-cyan-300 cursor-pointer"
+                            >
+                              {tc === "all" ? "All" : TIME_CLASS_META[tc].label}
+                            </TabsTrigger>
+                          ))}
+                        </TabsList>
+                      </Tabs>
 
                       {/* Monthly Archive Filter */}
                       {availableMonths.length > 0 && (
@@ -919,27 +834,9 @@ export const Dashboard = () => {
                           </thead>
                           <tbody className="divide-y divide-zinc-800/50">
                             {historyItems.map((item) => {
-                              const tcBadge =
-                                item.timeClass === "bullet"
-                                  ? {
-                                      cls: "bg-cyan-500/10 border-cyan-500/25 text-cyan-400",
-                                      Icon: Flame,
-                                    }
-                                  : item.timeClass === "blitz"
-                                  ? {
-                                      cls: "bg-amber-500/10 border-amber-500/25 text-amber-400",
-                                      Icon: Zap,
-                                    }
-                                  : item.timeClass === "classical"
-                                  ? {
-                                      cls: "bg-sky-500/10 border-sky-500/25 text-sky-400",
-                                      Icon: Hourglass,
-                                    }
-                                  : {
-                                      cls: "bg-emerald-500/10 border-emerald-500/25 text-emerald-400",
-                                      Icon: Clock,
-                                    };
-                              const TcIcon = tcBadge.Icon;
+                              const tcMeta =
+                                TIME_CLASS_META[item.timeClass] ?? TIME_CLASS_META.rapid;
+                              const TcIcon = tcMeta.Icon;
                               const outcomeBadge =
                                 item.outcome === "win"
                                   ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
@@ -956,12 +853,16 @@ export const Dashboard = () => {
                                   className="hover:bg-zinc-800/30 transition-colors cursor-pointer"
                                 >
                                   <td className="py-3 px-4">
-                                    <span
-                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border font-bold text-[11px] ${tcBadge.cls}`}
+                                    <Badge
+                                      variant="outline"
+                                      className={cn(
+                                        "h-auto rounded-lg px-2 py-0.5 font-bold text-[11px]",
+                                        tcMeta.badgeClass
+                                      )}
                                     >
                                       <TcIcon className="h-3 w-3" />
                                       {formatTimeControlLabel(item.timeControl)}
-                                    </span>
+                                    </Badge>
                                   </td>
                                   <td className="py-3 px-4">
                                     <div className="flex items-center gap-2.5">
@@ -1076,18 +977,13 @@ export const Dashboard = () => {
 
                   {/* Rating Stats Subsection */}
                   <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-3">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-2.5">
                       RATING STATS
                     </span>
-                    <div className="space-y-2.5">
-                      {(
-                        [
-                          { id: "bullet", label: "Bullet", Icon: Flame, iconClass: "text-cyan-400" },
-                          { id: "blitz", label: "Blitz", Icon: Zap, iconClass: "text-amber-400" },
-                          { id: "rapid", label: "Rapid", Icon: Clock, iconClass: "text-emerald-400" },
-                          { id: "classical", label: "Classical", Icon: Hourglass, iconClass: "text-sky-400" },
-                        ] as const
-                      ).map(({ id, label, Icon, iconClass }) => {
+                    <ItemGroup className="gap-1">
+                      {TIME_CLASS_ORDER.map((id) => {
+                        const meta = TIME_CLASS_META[id];
+                        const { Icon } = meta;
                         const row = ratings?.[id];
                         const ratingVal = row?.rating ?? 1200;
                         const deltaVal = row?.latestDelta ?? null;
@@ -1097,31 +993,48 @@ export const Dashboard = () => {
                             : deltaVal > 0
                             ? `+${deltaVal}`
                             : String(deltaVal);
-                        const deltaClass =
+                        const deltaBadgeClass =
                           deltaVal === null
-                            ? "text-zinc-500"
+                            ? "border-zinc-800 bg-zinc-900/70 text-zinc-500"
                             : deltaVal > 0
-                            ? "text-emerald-400"
+                            ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-400"
                             : deltaVal < 0
-                            ? "text-rose-400"
-                            : "text-zinc-400";
+                            ? "border-rose-500/25 bg-rose-500/10 text-rose-400"
+                            : "border-zinc-800 bg-zinc-900/70 text-zinc-400";
 
                         return (
-                          <div key={id} className="flex items-center justify-between text-xs">
-                            <div className="flex items-center gap-2 text-zinc-300">
-                              <Icon className={`h-3.5 w-3.5 ${iconClass}`} />
-                              <span>{label}</span>
-                            </div>
-                            <div className="flex items-center gap-2 font-mono">
-                              <span className="font-bold text-white tabular-nums">{ratingVal}</span>
-                              <span className={`text-[11px] font-semibold w-8 text-right tabular-nums ${deltaClass}`}>
-                                {deltaText}
+                          <Item
+                            key={id}
+                            size="xs"
+                            variant="default"
+                            className="flex-nowrap justify-between rounded-xl px-2 py-1.5 hover:bg-zinc-900/60"
+                          >
+                            <ItemMedia variant="icon" className={meta.iconClass}>
+                              <Icon className="h-3.5 w-3.5" />
+                            </ItemMedia>
+                            <ItemContent>
+                              <ItemTitle className="text-xs font-medium text-zinc-300">
+                                {meta.label}
+                              </ItemTitle>
+                            </ItemContent>
+                            <ItemActions className="font-mono">
+                              <span className="text-xs font-bold text-white tabular-nums">
+                                {ratingVal}
                               </span>
-                            </div>
-                          </div>
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  "h-auto min-w-10 justify-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold tabular-nums",
+                                  deltaBadgeClass
+                                )}
+                              >
+                                {deltaText}
+                              </Badge>
+                            </ItemActions>
+                          </Item>
                         );
                       })}
-                    </div>
+                    </ItemGroup>
                   </div>
 
                   {/* Overall Match Record Subsection (PostgreSQL player_games + player_ratings) */}
