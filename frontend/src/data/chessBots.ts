@@ -1,3 +1,8 @@
+import gothamChessAvatar from "../assets/bots/gotham-chess.png";
+import gukeshDommarajuAvatar from "../assets/bots/gukesh-dommaraju.png";
+import ishowspeedAvatar from "../assets/bots/ishowspeed.png";
+import samayRainaAvatar from "../assets/bots/samay-raina.png";
+
 export type BotDifficultyTier = "beginner" | "intermediate" | "advanced" | "master";
 
 export interface BotDialoguePool {
@@ -46,6 +51,7 @@ export interface ChessBot {
   expectedAccuracy: string;
   signatureOpenings: string[];
   initials: string;
+  avatarImage?: string;
   accentColor: string;
   badgeTextClass: string;
   badgeBgClass: string;
@@ -71,6 +77,7 @@ export const CHESS_BOTS: ChessBot[] = [
     expectedAccuracy: "45% – 62%",
     signatureOpenings: ["Wayward Queen (Qh5)", "Scholar's Mate Attempts", "Random Pawn Storms"],
     initials: "IS",
+    avatarImage: ishowspeedAvatar,
     accentColor: "#fb7185",
     badgeTextClass: "text-rose-400",
     badgeBgClass: "bg-rose-500/10 border-rose-500/30",
@@ -150,6 +157,7 @@ export const CHESS_BOTS: ChessBot[] = [
     expectedAccuracy: "70% – 82%",
     signatureOpenings: ["Italian Game", "Scotch Gambit", "Sicilian / King's Indian"],
     initials: "SR",
+    avatarImage: samayRainaAvatar,
     accentColor: "#34d399",
     badgeTextClass: "text-emerald-400",
     badgeBgClass: "bg-emerald-500/10 border-emerald-500/30",
@@ -229,6 +237,7 @@ export const CHESS_BOTS: ChessBot[] = [
     expectedAccuracy: "86% – 94%",
     signatureOpenings: ["Vienna Gambit", "Caro-Kann Defense", "London System"],
     initials: "GC",
+    avatarImage: gothamChessAvatar,
     accentColor: "#22d3ee",
     badgeTextClass: "text-cyan-400",
     badgeBgClass: "bg-cyan-500/15 border-cyan-500/30",
@@ -301,13 +310,14 @@ export const CHESS_BOTS: ChessBot[] = [
     tier: "master",
     tierLabel: "Master",
     rating: 2780,
-    title: "World Chess Champion",
+    title: "GrandMaster",
     tagline: "Super-GM precision, deep calculation & clinical endgames",
     bio: "The youngest undisputed World Chess Champion. Combines relentless classical calculation with ice-cold defensive resilience and ruthless endgame technique.",
     styleTags: ["2780 Super-GM", "Deep Calculation", "Endgame Mastery"],
     expectedAccuracy: "94% – 99%",
     signatureOpenings: ["Ruy Lopez", "Catalan Opening", "Queen's Gambit / Najdorf"],
     initials: "GD",
+    avatarImage: gukeshDommarajuAvatar,
     accentColor: "#fbbf24",
     badgeTextClass: "text-amber-400",
     badgeBgClass: "bg-amber-500/15 border-amber-500/30",

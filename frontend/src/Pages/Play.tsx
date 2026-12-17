@@ -314,6 +314,69 @@ function renderTimeClassMiniIcon(timeClass: TimeClass) {
   return <Zap className="h-3.5 w-3.5 text-cyan-400 shrink-0 fill-cyan-400/30" />;
 }
 
+const DEFAULT_SELECTED_PRESETS: Record<TimeClass, string> = {
+  bullet: "60+0",
+  blitz: "180+0",
+  rapid: "600+0",
+  classical: "1800+0",
+};
+
+function isTimeClass(value: string | null | undefined): value is TimeClass {
+  return value === "bullet" || value === "blitz" || value === "rapid" || value === "classical";
+}
+
+function inferTimeClassFromTc(tc: string): TimeClass | null {
+  const match = /^(\d+)\+(\d+)$/.exec(tc);
+  if (!match) return null;
+  const baseSec = Number(match[1]);
+  const incSec = Number(match[2]);
+  if (!Number.isFinite(baseSec) || !Number.isFinite(incSec)) return null;
+  const estimated = baseSec + 40 * incSec;
+  if (estimated < 180) return "bullet";
+  if (estimated < 600) return "blitz";
+  if (estimated < 1800) return "rapid";
+  return "classical";
+}
+
+function resolveTimeSelectionFromSearch(search: string): {
+  mode: TimeClass;
+  presetByMode: Partial<Record<TimeClass, string>>;
+} | null {
+  const params = new URLSearchParams(search);
+  const rawMode = params.get("mode")?.trim().toLowerCase();
+  const rawTc = params.get("tc")?.trim().replace(/\s+/g, "+");
+
+  if (!rawMode && !rawTc) return null;
+
+  if (rawTc) {
+    for (const modeConfig of TIME_CONTROL_MODES) {
+      const matchedPreset = modeConfig.presets.find((p) => p.tc === rawTc);
+      if (matchedPreset) {
+        return {
+          mode: isTimeClass(rawMode) ? rawMode : modeConfig.id,
+          presetByMode: { [modeConfig.id]: matchedPreset.tc },
+        };
+      }
+    }
+    const inferredMode = isTimeClass(rawMode) ? rawMode : inferTimeClassFromTc(rawTc);
+    if (inferredMode) {
+      return {
+        mode: inferredMode,
+        presetByMode: {},
+      };
+    }
+  }
+
+  if (isTimeClass(rawMode)) {
+    return {
+      mode: rawMode,
+      presetByMode: {},
+    };
+  }
+
+  return null;
+}
+
 export const PlayPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -323,14 +386,35 @@ export const PlayPage: React.FC = () => {
   const { player, token: authToken } = useCurrentPlayer(location.state);
   const { userId, displayName, avatarUrl, user } = player;
 
-  // Mode and preset selection state (default: Blitz 3 MIN)
-  const [activeMode, setActiveMode] = useState<TimeClass>("blitz");
-  const [selectedPresets, setSelectedPresets] = useState<Record<TimeClass, string>>({
-    bullet: "60+0",
-    blitz: "180+0",
-    rapid: "600+0",
-    classical: "1800+0",
-  });
+  // Mode and preset selection state (reads URL query params, defaults to Blitz 3 MIN)
+  const urlSelection = useMemo(
+    () => resolveTimeSelectionFromSearch(location.search),
+    [location.search]
+  );
+
+  const [manualSelection, setManualSelection] = useState<{
+    searchKey: string;
+    mode: TimeClass;
+    presets: Record<TimeClass, string>;
+  } | null>(null);
+
+  const hasManualOverrideForCurrentSearch =
+    manualSelection !== null && manualSelection.searchKey === location.search;
+
+  const activeMode: TimeClass = hasManualOverrideForCurrentSearch
+    ? manualSelection.mode
+    : (urlSelection?.mode ?? "blitz");
+
+  const selectedPresets: Record<TimeClass, string> = useMemo(
+    () =>
+      hasManualOverrideForCurrentSearch
+        ? manualSelection.presets
+        : {
+            ...DEFAULT_SELECTED_PRESETS,
+            ...urlSelection?.presetByMode,
+          },
+    [hasManualOverrideForCurrentSearch, manualSelection, urlSelection]
+  );
 
   // Live matchmaking & data state (ratings, active game, and recent history cached via React Query)
   const [searchingTc, setSearchingTc] = useState<string | null>(null);
@@ -488,9 +572,23 @@ export const PlayPage: React.FC = () => {
     navigate(`/${target}`, { state: location.state });
   };
 
+  const handleSelectMode = (modeId: TimeClass) => {
+    setManualSelection({
+      searchKey: location.search,
+      mode: modeId,
+      presets: selectedPresets,
+    });
+  };
+
   const handleSelectPreset = (modeId: TimeClass, tc: string) => {
-    setActiveMode(modeId);
-    setSelectedPresets((prev) => ({ ...prev, [modeId]: tc }));
+    setManualSelection({
+      searchKey: location.search,
+      mode: modeId,
+      presets: {
+        ...selectedPresets,
+        [modeId]: tc,
+      },
+    });
   };
 
   const handleCancelMatchmaking = async () => {
@@ -504,7 +602,7 @@ export const PlayPage: React.FC = () => {
   };
 
   const handleStartMatch = async (mode: TimeControlModeConfig) => {
-    setActiveMode(mode.id);
+    handleSelectMode(mode.id);
     const chosenTc = selectedPresets[mode.id] ?? mode.presets[0].tc;
     setMatchError(null);
 
@@ -514,9 +612,11 @@ export const PlayPage: React.FC = () => {
       return;
     }
 
-    // If unauthenticated, send to the PvP lobby pre-selected with chosen time control
+    // If unauthenticated, send to sign in before starting matchmaking
     if (!authToken) {
-      navigate(`/pvp?tc=${encodeURIComponent(chosenTc)}`, { state: location.state });
+      navigate("/signin", {
+        state: { from: `/play?mode=${mode.id}&tc=${encodeURIComponent(chosenTc)}` },
+      });
       return;
     }
 
@@ -713,10 +813,10 @@ export const PlayPage: React.FC = () => {
               <span>{matchError}</span>
               <button
                 type="button"
-                onClick={() => navigate(`/pvp?tc=${encodeURIComponent(activePreset.tc)}`, { state: location.state })}
+                onClick={() => setMatchError(null)}
                 className="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 font-semibold text-white cursor-pointer shrink-0"
               >
-                Open PvP Lobby
+                Dismiss
               </button>
             </div>
           )}
@@ -738,7 +838,7 @@ export const PlayPage: React.FC = () => {
                   return (
                     <div
                       key={mode.id}
-                      onClick={() => setActiveMode(mode.id)}
+                      onClick={() => handleSelectMode(mode.id)}
                       className={`rounded-2xl p-5 flex flex-col justify-between transition-all duration-200 cursor-pointer relative overflow-hidden ${
                         isCardSelected
                           ? "bg-gradient-to-b from-[#132830] via-[#131820] to-[#12141a] border border-[#22d3ee]/45 shadow-[0_0_32px_-12px_rgba(34,211,238,0.3)]"
@@ -1152,26 +1252,13 @@ export const PlayPage: React.FC = () => {
                     <p className="text-xs text-zinc-300">
                       Sign in to generate a live PvP invite link for {activeModeConfig.title} ({activePreset.shortLabel}).
                     </p>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => navigate("/signin")}
-                        className="flex-1 py-1.5 px-3 rounded-lg bg-[#22d3ee] text-[#051821] text-xs font-bold cursor-pointer"
-                      >
-                        Sign In
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          navigate(`/pvp?tc=${encodeURIComponent(activePreset.tc)}`, {
-                            state: location.state,
-                          })
-                        }
-                        className="py-1.5 px-3 rounded-lg border border-white/[0.08] bg-[#1c1f28] text-xs font-semibold text-zinc-300 cursor-pointer"
-                      >
-                        PvP Lobby
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigate("/signin")}
+                      className="w-full py-1.5 px-3 rounded-lg bg-[#22d3ee] text-[#051821] text-xs font-bold cursor-pointer"
+                    >
+                      Sign In
+                    </button>
                   </div>
                 )}
 
@@ -1243,7 +1330,7 @@ export const PlayPage: React.FC = () => {
                       <button
                         key={mode.id}
                         type="button"
-                        onClick={() => setActiveMode(mode.id)}
+                        onClick={() => handleSelectMode(mode.id)}
                         className={`w-full rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3 transition cursor-pointer text-left border ${
                           isSelected
                             ? "bg-[#12262e] border-[#00bcd4]/50 shadow-[0_0_16px_rgba(0,188,212,0.12)]"
