@@ -20,6 +20,7 @@ import PlayPage from "./Pages/Play";
 import PlayBoardPage from "./Pages/PlayBoard";
 import BotsPage from "./Pages/Bots";
 import Tournaments from "./Pages/Tournaments";
+import LeaguesPage from "./Pages/Leagues";
 import GameReplayPage from "./Pages/GameReplay";
 import PvpPlayPage from "./Pages/PvpPlay";
 import ExplorerPage from "./Pages/Explorer";
@@ -71,7 +72,7 @@ function App() {
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/home" element={<Dashboard />} />
               <Route path="/tournaments" element={<Tournaments />} />
-              <Route path="/leagues" element={<Dashboard />} />
+              <Route path="/leagues" element={<LeaguesPage />} />
               <Route path="/leaderboard" element={<Dashboard />} />
               <Route path="/messages" element={<Dashboard />} />
               <Route path="/friends" element={<Dashboard />} />

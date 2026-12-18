@@ -63,7 +63,6 @@ import { queryKeys } from "../lib/queryClient";
 
 const DASHBOARD_TABS = new Set([
   "tournaments",
-  "leagues",
   "leaderboard",
   "messages",
   "friends",
@@ -105,6 +104,10 @@ export const Dashboard = () => {
     }
     if (target === "explorer") {
       navigate("/explorer", { state: location.state });
+      return;
+    }
+    if (target === "leagues") {
+      navigate("/leagues", { state: location.state });
       return;
     }
     if (target === "home") {

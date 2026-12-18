@@ -89,6 +89,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const currentPath = location.pathname;
   const pathBasedItem = currentPath.startsWith("/tournaments")
     ? "tournaments"
+    : currentPath.startsWith("/leagues")
+    ? "leagues"
     : currentPath.startsWith("/explorer")
     ? "explorer"
     : currentPath.startsWith("/bots")
