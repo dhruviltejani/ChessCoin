@@ -177,4 +177,28 @@ describe("Stockfish 19 NNUE analysis, Lichess AccuracyPercent & Advice rules", (
     assert.equal(lastMove.evalAfter.cp, 0);
     assert.deepEqual(lastMove.evalAfter.wdl, [0, 1000, 0]);
   });
+
+  it("skips spawning Stockfish when STOCKFISH_ENABLED=false or STOCKFISH_FLAVOR=off", async () => {
+    const prevEnabled = process.env.STOCKFISH_ENABLED;
+    const prevFlavor = process.env.STOCKFISH_FLAVOR;
+    try {
+      process.env.STOCKFISH_ENABLED = "false";
+      const disabledResult = await analyzeGameWithStockfish({
+        decodedMoves: [{ from: "e2", to: "e4" }],
+      });
+      assert.equal(disabledResult, null);
+
+      delete process.env.STOCKFISH_ENABLED;
+      process.env.STOCKFISH_FLAVOR = "off";
+      const flavorOffResult = await analyzeGameWithStockfish({
+        decodedMoves: [{ from: "e2", to: "e4" }],
+      });
+      assert.equal(flavorOffResult, null);
+    } finally {
+      if (prevEnabled === undefined) delete process.env.STOCKFISH_ENABLED;
+      else process.env.STOCKFISH_ENABLED = prevEnabled;
+      if (prevFlavor === undefined) delete process.env.STOCKFISH_FLAVOR;
+      else process.env.STOCKFISH_FLAVOR = prevFlavor;
+    }
+  });
 });

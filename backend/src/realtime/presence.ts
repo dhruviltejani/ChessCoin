@@ -163,10 +163,46 @@ export class InMemoryPresenceStore implements PresenceStore {
   private localSockets = new Map<string, LocalSocketMeta>();
   private userSockets = new Map<string, Map<string, UserSocketRecord>>();
   private gameSockets = new Map<string, Map<string, GameSocketRecord>>();
-  private disconnectedRoles = new Map<string, Set<"white" | "black">>();
+  private disconnectedRoles = new Map<string, { roles: Set<"white" | "black">; updatedAtMs: number }>();
+  private lastPruneMs = 0;
+
+  private pruneStaleEntries(nowMs = Date.now()): void {
+    if (nowMs - this.lastPruneMs < 60_000) return;
+    this.lastPruneMs = nowMs;
+
+    for (const [uid, socketsMap] of this.userSockets.entries()) {
+      for (const [sid, rec] of socketsMap.entries()) {
+        if (nowMs - rec.lastSeenMs > STALE_ENTRY_MS) {
+          socketsMap.delete(sid);
+          this.localSockets.delete(sid);
+        }
+      }
+      if (socketsMap.size === 0) {
+        this.userSockets.delete(uid);
+      }
+    }
+
+    for (const [gid, roomMap] of this.gameSockets.entries()) {
+      for (const [sid, rec] of roomMap.entries()) {
+        if (nowMs - rec.lastSeenMs > STALE_ENTRY_MS) {
+          roomMap.delete(sid);
+        }
+      }
+      if (roomMap.size === 0) {
+        this.gameSockets.delete(gid);
+      }
+    }
+
+    for (const [gid, entry] of this.disconnectedRoles.entries()) {
+      if (nowMs - entry.updatedAtMs > REDIS_GAME_TTL_SEC * 1000) {
+        this.disconnectedRoles.delete(gid);
+      }
+    }
+  }
 
   async registerConnection(input: SocketConnectionInput) {
     const nowMs = Date.now();
+    this.pruneStaleEntries(nowMs);
     const deviceId = input.deviceId?.trim() || input.socketId;
     const meta: LocalSocketMeta = {
       userId: input.userId,
@@ -261,10 +297,13 @@ export class InMemoryPresenceStore implements PresenceStore {
 
     let isPlayerReconnect = false;
     if (input.role === "white" || input.role === "black") {
-      const disconnectedSet = this.disconnectedRoles.get(input.gameId);
-      if (wasOfflineBeforeJoin && disconnectedSet?.has(input.role)) {
+      const disconnectedEntry = this.disconnectedRoles.get(input.gameId);
+      if (wasOfflineBeforeJoin && disconnectedEntry?.roles.has(input.role)) {
         isPlayerReconnect = true;
-        disconnectedSet.delete(input.role);
+        disconnectedEntry.roles.delete(input.role);
+        if (disconnectedEntry.roles.size === 0) {
+          this.disconnectedRoles.delete(input.gameId);
+        }
       }
     }
 
@@ -305,22 +344,25 @@ export class InMemoryPresenceStore implements PresenceStore {
     }
 
     let playerWentOffline = false;
+    const nowMs = Date.now();
     if (existing.role === "white" && !presence.whiteOnline) {
       playerWentOffline = true;
-      let set = this.disconnectedRoles.get(input.gameId);
-      if (!set) {
-        set = new Set();
-        this.disconnectedRoles.set(input.gameId, set);
+      let entry = this.disconnectedRoles.get(input.gameId);
+      if (!entry) {
+        entry = { roles: new Set(), updatedAtMs: nowMs };
+        this.disconnectedRoles.set(input.gameId, entry);
       }
-      set.add("white");
+      entry.roles.add("white");
+      entry.updatedAtMs = nowMs;
     } else if (existing.role === "black" && !presence.blackOnline) {
       playerWentOffline = true;
-      let set = this.disconnectedRoles.get(input.gameId);
-      if (!set) {
-        set = new Set();
-        this.disconnectedRoles.set(input.gameId, set);
+      let entry = this.disconnectedRoles.get(input.gameId);
+      if (!entry) {
+        entry = { roles: new Set(), updatedAtMs: nowMs };
+        this.disconnectedRoles.set(input.gameId, entry);
       }
-      set.add("black");
+      entry.roles.add("black");
+      entry.updatedAtMs = nowMs;
     }
 
     return {

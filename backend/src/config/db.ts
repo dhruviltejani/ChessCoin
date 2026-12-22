@@ -8,13 +8,14 @@ const { Pool } = pg;
 const connectionString = process.env.DATABASE_URL?.trim();
 const isLocalConnection =
   !connectionString || /localhost|127\.0\.0\.1/.test(connectionString);
+const poolMax = Math.max(2, Number(process.env.DB_POOL_MAX || 8));
 
 export const pool = new Pool(
   connectionString
     ? {
       connectionString,
       ssl: isLocalConnection ? undefined : { rejectUnauthorized: false },
-      max: 20,
+      max: poolMax,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 10000,
     }
@@ -24,7 +25,7 @@ export const pool = new Pool(
       user: process.env.DB_USER || "postgres",
       password: process.env.DB_PASSWORD || "postgres",
       database: process.env.DB_NAME || "chesscoin_dev",
-      max: 20,
+      max: poolMax,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 10000,
     }

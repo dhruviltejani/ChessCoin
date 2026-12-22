@@ -94,6 +94,32 @@ class InMemoryLiveStateStore implements LiveStateStore {
   private deadlines = new Map<string, number>();
   private userActiveGame = new Map<string, string>();
   private ticketsByUser = new Map<string, MatchTicket>();
+  private lastPruneMs = 0;
+
+  private pruneStaleEntries(nowMs: number): void {
+    if (nowMs - this.lastPruneMs < 60_000) return;
+    this.lastPruneMs = nowMs;
+
+    const maxGameAgeMs = DEFAULT_GAME_TTL_SECONDS * 1000;
+    for (const [gameId, game] of this.games.entries()) {
+      if (nowMs - game.lastMoveEpochMs > maxGameAgeMs) {
+        this.games.delete(gameId);
+        this.deadlines.delete(gameId);
+        if (this.userActiveGame.get(game.whiteUserId) === gameId) {
+          this.userActiveGame.delete(game.whiteUserId);
+        }
+        if (this.userActiveGame.get(game.blackUserId) === gameId) {
+          this.userActiveGame.delete(game.blackUserId);
+        }
+      }
+    }
+
+    for (const [uid, ticket] of this.ticketsByUser.entries()) {
+      if (nowMs - ticket.enqueuedAtMs > MATCH_TICKET_TTL_MS) {
+        this.ticketsByUser.delete(uid);
+      }
+    }
+  }
 
   async getLiveGame(gameId: string): Promise<LiveGameState | null> {
     const g = this.games.get(gameId);
@@ -138,6 +164,7 @@ class InMemoryLiveStateStore implements LiveStateStore {
   }
 
   async getExpiredGameIds(nowEpochMs: number): Promise<string[]> {
+    this.pruneStaleEntries(nowEpochMs);
     const expired: string[] = [];
     for (const [gameId, deadline] of this.deadlines.entries()) {
       if (deadline <= nowEpochMs) {

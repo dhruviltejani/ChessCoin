@@ -31,11 +31,38 @@ interface SearchOutcome {
 
 const DEFAULT_ANALYSIS_NODES = Math.max(
   10_000,
-  Number(process.env.STOCKFISH_ANALYSIS_NODES || 120_000)
+  Number(process.env.STOCKFISH_ANALYSIS_NODES || 60_000)
 );
-const DEFAULT_THREADS = Math.min(4, Math.max(1, Number(process.env.STOCKFISH_THREADS || 2)));
+const DEFAULT_THREADS = Math.min(4, Math.max(1, Number(process.env.STOCKFISH_THREADS || 1)));
+const CHILD_MAX_OLD_SPACE_MB = Math.min(
+  256,
+  Math.max(32, Number(process.env.STOCKFISH_NODE_MAX_OLD_SPACE_MB || 64))
+);
 const SEARCH_TIMEOUT_MS = 12_000;
 const MAX_PV_MOVES = 8;
+
+const DISABLED_FLAG_VALUES = new Set(["false", "0", "no", "off", "none", "disabled"]);
+
+export function isBackendStockfishEnabled(): boolean {
+  const enabledEnv = process.env.STOCKFISH_ENABLED?.trim().toLowerCase();
+  if (enabledEnv && DISABLED_FLAG_VALUES.has(enabledEnv)) {
+    return false;
+  }
+  const flavorEnv = process.env.STOCKFISH_FLAVOR?.trim().toLowerCase();
+  if (flavorEnv && DISABLED_FLAG_VALUES.has(flavorEnv)) {
+    return false;
+  }
+  return true;
+}
+
+function resolveHashMb(flavor: string): number {
+  const configured = Number(process.env.STOCKFISH_HASH_MB);
+  if (Number.isFinite(configured) && configured > 0) {
+    return Math.min(128, Math.max(4, Math.floor(configured)));
+  }
+  // Keep default Hash compact (16 MB) so Render Free Tier (512 MB) never hits OOM
+  return flavor === "single" || flavor === "full" ? 32 : 16;
+}
 
 function isIrreversibleSan(san: string): boolean {
   if (san.startsWith("O-O")) return true;
@@ -127,12 +154,15 @@ class BackendStockfishProcess {
   private initPromise: Promise<void> | null = null;
 
   private getFlavorCandidates(): string[] {
-    const preferred = process.env.STOCKFISH_FLAVOR?.trim();
-    const defaults = ["single", "lite-single", "full"];
-    if (preferred && defaults.includes(preferred)) {
-      return [preferred, ...defaults.filter((f) => f !== preferred)];
+    const preferred = process.env.STOCKFISH_FLAVOR?.trim().toLowerCase();
+    // Default to lite-single (~126 MB RSS vs ~485 MB for full single-threaded NNUE)
+    if (!preferred) {
+      return ["lite-single"];
     }
-    return preferred ? [preferred, ...defaults] : defaults;
+    if (preferred === "lite-single" || preferred === "single-lite") {
+      return ["lite-single"];
+    }
+    return [preferred, "lite-single"];
   }
 
   public async ensureReady(): Promise<void> {
@@ -172,13 +202,18 @@ class BackendStockfishProcess {
 
   private async spawnFlavor(flavor: string): Promise<void> {
     const enginePath = stockfishPkg.findEngine(flavor);
-    const child = spawn(process.execPath, [enginePath], {
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = spawn(
+      process.execPath,
+      [`--max-old-space-size=${CHILD_MAX_OLD_SPACE_MB}`, enginePath],
+      {
+        stdio: ["pipe", "pipe", "pipe"],
+      }
+    );
     this.child = child;
     this.stdoutBuffer = "";
     this.currentMultiPv = 1;
 
+    child.stderr.on("data", () => undefined);
     child.stdout.on("data", (chunk: Buffer) => {
       this.stdoutBuffer += chunk.toString("utf-8");
       let newlineIdx = this.stdoutBuffer.indexOf("\n");
@@ -191,6 +226,13 @@ class BackendStockfishProcess {
           }
         }
         newlineIdx = this.stdoutBuffer.indexOf("\n");
+      }
+    });
+
+    child.on("exit", () => {
+      if (this.child === child) {
+        this.initialized = false;
+        this.child = null;
       }
     });
 
@@ -208,7 +250,7 @@ class BackendStockfishProcess {
     if (isMultiThread && DEFAULT_THREADS > 1) {
       this.send(`setoption name Threads value ${DEFAULT_THREADS}`);
     }
-    const hashMb = flavor === "lite-single" ? 32 : 64;
+    const hashMb = resolveHashMb(flavor);
     this.send(`setoption name Hash value ${hashMb}`);
     this.send("setoption name UCI_AnalyseMode value true");
     this.send("setoption name UCI_ShowWDL value true");
@@ -269,11 +311,13 @@ class BackendStockfishProcess {
       let fallbackBestMove: string | undefined;
       let settled = false;
 
+      const activeChild = this.child;
       const finish = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         this.lineListeners.delete(onLine);
+        activeChild?.off("exit", finish);
 
         const pv1Depths = [...pv1ByDepth.keys()].sort((a, b) => b - a);
         const bestDepth = pv1Depths[0] ?? 0;
@@ -344,6 +388,7 @@ class BackendStockfishProcess {
       }, SEARCH_TIMEOUT_MS);
 
       this.lineListeners.add(onLine);
+      activeChild?.once("exit", finish);
       this.send(params.positionCmd);
       this.send(`go nodes ${params.nodes}`);
     });
@@ -404,6 +449,8 @@ export async function analyzeGameWithStockfish(params: {
   decodedMoves: DecodedReplayMove[];
   nodesPerPosition?: number;
 }): Promise<FullGameAnalysisResult | null> {
+  if (!isBackendStockfishEnabled()) return null;
+
   const { decodedMoves } = params;
   if (decodedMoves.length === 0) return null;
 
@@ -483,9 +530,9 @@ export async function analyzeGameWithStockfish(params: {
   const adaptiveNodes =
     params.nodesPerPosition ??
     (steps.length > 120
-      ? 60_000
+      ? Math.min(40_000, DEFAULT_ANALYSIS_NODES)
       : steps.length > 80
-        ? 90_000
+        ? Math.min(50_000, DEFAULT_ANALYSIS_NODES)
         : DEFAULT_ANALYSIS_NODES);
 
   pendingJobCount += 1;

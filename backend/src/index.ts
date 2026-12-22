@@ -124,7 +124,7 @@ app.use("/api/v1/admin/tournaments", adminTournamentRouter);
 // Start server after running migrations
 const startServer = async () => {
   await initDatabase();
-  initJobQueue();
+  await initJobQueue();
   initSocketServer(httpServer, corsOriginValidator);
   httpServer.listen(PORT, () => {
     console.log(`ChessCoin Backend + WebSocket running on http://localhost:${PORT}`);

@@ -1,5 +1,5 @@
-import { Queue, Worker, type Job } from "bullmq";
-import { Redis } from "ioredis";
+import type { Job, Queue, Worker } from "bullmq";
+import type { Redis } from "ioredis";
 import { query } from "../config/db.js";
 import {
   analyzeAndScanGame,
@@ -19,6 +19,8 @@ const QUEUE_NAME = "chesscoin-post-game";
 let bullQueue: Queue<PostGameJobPayload> | null = null;
 let bullWorker: Worker<PostGameJobPayload> | null = null;
 let bullConnection: Redis | null = null;
+let initPromise: Promise<{ mode: "bullmq" | "in_process" }> | null = null;
+let inProcessQueueChain: Promise<void> = Promise.resolve();
 const pendingInProcessJobs = new Set<Promise<void>>();
 
 async function executeJob(jobType: BackgroundJobType, gameId: string): Promise<void> {
@@ -55,10 +57,10 @@ async function executeJob(jobType: BackgroundJobType, gameId: string): Promise<v
 }
 
 /**
- * Initialize BullMQ queue & worker when REDIS_URL is configured;
+ * Initialize BullMQ queue & worker lazily when REDIS_URL is configured;
  * otherwise post-game jobs run asynchronously in-process backed by background_jobs.
  */
-export function initJobQueue(): { mode: "bullmq" | "in_process" } {
+export async function initJobQueue(): Promise<{ mode: "bullmq" | "in_process" }> {
   const redisUrl = process.env.REDIS_URL?.trim();
   if (!redisUrl) {
     console.log(
@@ -70,38 +72,56 @@ export function initJobQueue(): { mode: "bullmq" | "in_process" } {
   if (bullQueue && bullWorker) {
     return { mode: "bullmq" };
   }
+  if (initPromise) {
+    return initPromise;
+  }
 
-  bullConnection = new Redis(redisUrl, {
-    maxRetriesPerRequest: null,
-  });
+  initPromise = (async () => {
+    const [{ Queue, Worker }, { Redis }] = await Promise.all([
+      import("bullmq"),
+      import("ioredis"),
+    ]);
 
-  bullQueue = new Queue<PostGameJobPayload>(QUEUE_NAME, {
-    connection: bullConnection,
-    defaultJobOptions: {
-      attempts: 3,
-      backoff: { type: "exponential", delay: 1000 },
-      removeOnComplete: 500,
-      removeOnFail: 200,
-    },
-  });
+    bullConnection = new Redis(redisUrl, {
+      maxRetriesPerRequest: null,
+    });
 
-  bullWorker = new Worker<PostGameJobPayload>(
-    QUEUE_NAME,
-    async (job: Job<PostGameJobPayload>) => {
-      await executeJob(job.data.jobType, job.data.gameId);
-    },
-    {
+    bullQueue = new Queue<PostGameJobPayload>(QUEUE_NAME, {
       connection: bullConnection,
-      concurrency: 4,
-    }
-  );
+      defaultJobOptions: {
+        attempts: 3,
+        backoff: { type: "exponential", delay: 1000 },
+        removeOnComplete: 500,
+        removeOnFail: 200,
+      },
+    });
 
-  bullWorker.on("failed", (job, err) => {
-    console.error(`[jobQueue] BullMQ job ${job?.id} failed:`, err.message);
-  });
+    const concurrency = Math.max(1, Number(process.env.JOB_QUEUE_CONCURRENCY || 1));
 
-  console.log("[jobQueue] BullMQ worker initialized on Redis.");
-  return { mode: "bullmq" };
+    bullWorker = new Worker<PostGameJobPayload>(
+      QUEUE_NAME,
+      async (job: Job<PostGameJobPayload>) => {
+        await executeJob(job.data.jobType, job.data.gameId);
+      },
+      {
+        connection: bullConnection,
+        concurrency,
+      }
+    );
+
+    bullWorker.on("failed", (job, err) => {
+      console.error(`[jobQueue] BullMQ job ${job?.id} failed:`, err.message);
+    });
+
+    console.log("[jobQueue] BullMQ worker initialized on Redis.");
+    return { mode: "bullmq" as const };
+  })();
+
+  try {
+    return await initPromise;
+  } finally {
+    initPromise = null;
+  }
 }
 
 /**
@@ -147,12 +167,21 @@ export async function enqueuePostGameJobs(
       }
     };
 
+    const runSerialized = () => {
+      const next = inProcessQueueChain.then(runAll, runAll);
+      inProcessQueueChain = next.then(
+        () => undefined,
+        () => undefined
+      );
+      return next;
+    };
+
     if (options?.awaitInProcess) {
-      await runAll();
+      await runSerialized();
     } else {
       await new Promise<void>((resolve) => {
         setImmediate(() => {
-          void runAll().finally(resolve);
+          void runSerialized().finally(resolve);
         });
       });
     }
