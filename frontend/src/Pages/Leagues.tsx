@@ -1,28 +1,151 @@
 import React, { useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Menu, X } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowLeft, CalendarClock, Loader2, Menu, Shield, Swords, X } from "lucide-react";
 import Sidebar from "@/components/Sidebar/Sidebar";
 import { DivisionSpectrumCard } from "@/components/leagues/DivisionSpectrumCard";
+import { DivisionsOverviewPanel } from "@/components/leagues/DivisionsOverviewPanel";
+import { LeagueCalibrationCard } from "@/components/leagues/LeagueCalibrationCard";
 import { LeagueHeroCard } from "@/components/leagues/LeagueHeroCard";
 import { LeagueKpiGrid } from "@/components/leagues/LeagueKpiGrid";
 import { LeagueStandingsTable } from "@/components/leagues/LeagueStandingsTable";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 import {
-  buildGoldLeagueStandings,
-  GOLD_LEAGUE_SUMMARY,
+  mapApiDivisionsToUi,
+  type GoldLeagueSummary,
+  type LeaguePlayerRow,
 } from "@/data/goldLeagueData";
+import {
+  fetchLeagueDivisions,
+  fetchMyLeague,
+  fetchTierStandings,
+  type LeagueStandingRowDto,
+  type LeagueTierId,
+} from "@/lib/leaguesApi";
+import { queryKeys } from "@/lib/queryClient";
 import { useCurrentPlayer } from "@/hooks/useAuth";
+
+type LeaguesViewMode = "my-league" | "divisions" | "inspect-tier";
+
+function formatSeasonCountdown(endsAtIso: string | undefined, nowMs: number): string {
+  if (!endsAtIso) return "Weekly Reset";
+  const diffMs = new Date(endsAtIso).getTime() - nowMs;
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return "Settling soon";
+  const totalMins = Math.floor(diffMs / 60_000);
+  const days = Math.floor(totalMins / (60 * 24));
+  const hours = Math.floor((totalMins % (60 * 24)) / 60);
+  const mins = totalMins % 60;
+  return `${days}d ${hours}h ${mins}m`;
+}
+
+function mapStandingsToRows(rows: LeagueStandingRowDto[]): LeaguePlayerRow[] {
+  return rows.map((row) => ({
+    rank: row.rank,
+    trend: row.trend,
+    userId: row.userId,
+    initials: row.initials,
+    name: row.name,
+    handle: row.handle,
+    leagueRating: row.leagueRating,
+    wins: row.wins,
+    losses: row.losses,
+    draws: row.draws,
+    lp: row.lp,
+    dailyDelta: row.dailyDelta,
+    dailyDeltaSuffix: row.isYou ? "today" : undefined,
+    status: row.status,
+    isYou: row.isYou,
+    avatarTone: row.isYou
+      ? "cyan"
+      : row.status === "Relegation"
+        ? "relegation"
+        : "default",
+  }));
+}
 
 export const LeaguesPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<LeaguesViewMode>("my-league");
+  const [inspectedTierId, setInspectedTierId] = useState<LeagueTierId | null>(null);
+  const [initialNowMs] = useState<number>(() => Date.now());
 
-  const { player } = useCurrentPlayer(location.state);
-  const { displayName, avatarUrl, user } = player;
+  const { player, isAuthenticated } = useCurrentPlayer(location.state);
+  const { userId, displayName, avatarUrl, user } = player;
 
-  const standings = useMemo(
-    () => buildGoldLeagueStandings(displayName),
-    [displayName]
+  const myLeagueQuery = useQuery({
+    queryKey: queryKeys.myLeague(userId || "anon"),
+    queryFn: fetchMyLeague,
+    enabled: isAuthenticated,
+    staleTime: 15_000,
+  });
+
+  const divisionsQuery = useQuery({
+    queryKey: queryKeys.leagueDivisions(),
+    queryFn: fetchLeagueDivisions,
+    enabled: !isAuthenticated,
+  });
+
+  const tierStandingsQuery = useQuery({
+    queryKey: queryKeys.leagueTierStandings(inspectedTierId ?? "bronze"),
+    queryFn: () => fetchTierStandings(inspectedTierId!),
+    enabled: viewMode === "inspect-tier" && Boolean(inspectedTierId),
+    staleTime: 15_000,
+  });
+
+  const leagueData = myLeagueQuery.data ?? null;
+  const divisions = useMemo(
+    () =>
+      mapApiDivisionsToUi(
+        leagueData?.divisions ?? divisionsQuery.data?.divisions
+      ),
+    [leagueData?.divisions, divisionsQuery.data?.divisions]
+  );
+
+  const seasonInfo = leagueData?.season ?? divisionsQuery.data?.season ?? null;
+  const nowMs = myLeagueQuery.dataUpdatedAt || initialNowMs;
+  const countdownText = formatSeasonCountdown(seasonInfo?.endsAt, nowMs);
+
+  const uiSummary: GoldLeagueSummary | null = useMemo(() => {
+    if (!leagueData?.summary) return null;
+    const s = leagueData.summary;
+    return {
+      tierId: s.tierId,
+      leagueName: s.leagueName,
+      badgeLabel: s.badgeLabel,
+      seasonLabel: s.seasonLabel,
+      cohortName: s.cohortName,
+      totalPlayers: s.totalPlayers,
+      rank: s.rank,
+      topPercentile: s.topPercentile,
+      promotionCutoffRank: s.promotionCutoffRank,
+      relegationCutoffRank: s.relegationCutoffRank,
+      promotionCutoffLp: s.promotionCutoffLp,
+      relegationCutoffLp: s.relegationCutoffLp,
+      lp: s.lp,
+      lpToday: s.lpToday,
+      weeklyMatches: s.weeklyMatches,
+      wins: s.wins,
+      losses: s.losses,
+      draws: s.draws,
+      winStreak: s.winStreak,
+      leagueRating: s.leagueRating,
+      nextTierName: s.nextTierName,
+      previousTierName: s.previousTierName,
+    };
+  }, [leagueData]);
+
+  const uiStandings = useMemo(
+    () => mapStandingsToRows(leagueData?.standings ?? []),
+    [leagueData?.standings]
+  );
+
+  const inspectedRows = useMemo(
+    () => mapStandingsToRows(tierStandingsQuery.data?.standings ?? []),
+    [tierStandingsQuery.data?.standings]
   );
 
   const handleSidebarItemClick = (id: string) => {
@@ -36,14 +159,38 @@ export const LeaguesPage: React.FC = () => {
   };
 
   const handlePlayLeagueMatch = () => {
-    navigate("/play?mode=blitz&tc=180%2B2", {
+    navigate("/play?queue=league&mode=blitz&tc=180%2B2", {
       state: {
         ...(location.state && typeof location.state === "object" ? location.state : {}),
         leagueMatch: true,
-        leagueName: GOLD_LEAGUE_SUMMARY.leagueName,
+        leagueName: leagueData?.currentTier?.name ?? "League Calibration",
       },
     });
   };
+
+  const handleSelectTier = (tierId: LeagueTierId) => {
+    if (leagueData?.calibration.calibrated && leagueData.currentTier?.id === tierId && leagueData.summary) {
+      setInspectedTierId(null);
+      setViewMode("my-league");
+      return;
+    }
+    setInspectedTierId(tierId);
+    setViewMode("inspect-tier");
+  };
+
+  const isLoading =
+    (isAuthenticated && myLeagueQuery.isPending) ||
+    (!isAuthenticated && divisionsQuery.isPending);
+
+  const errorMessage = isAuthenticated && myLeagueQuery.isError
+    ? myLeagueQuery.error instanceof Error
+      ? myLeagueQuery.error.message
+      : "Failed to load league status"
+    : !isAuthenticated && divisionsQuery.isError
+      ? divisionsQuery.error instanceof Error
+        ? divisionsQuery.error.message
+        : "Failed to load league divisions"
+      : null;
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[#07090e] font-sans text-white selection:bg-cyan-500/30 selection:text-cyan-200">
@@ -92,7 +239,6 @@ export const LeaguesPage: React.FC = () => {
 
       {/* Main Content */}
       <div className="relative flex min-w-0 flex-1 flex-col overflow-y-auto">
-        {/* Atmospheric top glow */}
         <div
           aria-hidden="true"
           className="pointer-events-none fixed inset-x-0 top-0 h-72 bg-gradient-to-b from-cyan-950/20 via-amber-950/5 to-transparent"
@@ -124,25 +270,236 @@ export const LeaguesPage: React.FC = () => {
           </div>
         </header>
 
-        <main className="relative z-10 w-full space-y-5 p-4 sm:p-5 lg:px-6 lg:py-6">
-          {/* Hero Banner */}
-          <LeagueHeroCard
-            leagueName={GOLD_LEAGUE_SUMMARY.leagueName}
-            onPlayMatch={handlePlayLeagueMatch}
-          />
+        <main className="relative z-10 w-full max-w-[1680px] space-y-5 p-4 sm:p-5 lg:px-6 lg:py-6">
+          {/* Top Navigation Bar & Season Timer */}
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800/80 bg-[#0c101a] p-1 self-start">
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectedTierId(null);
+                  setViewMode("my-league");
+                }}
+                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  viewMode === "my-league"
+                    ? "bg-[#22d3ee] text-[#041820] font-bold shadow-sm"
+                    : "text-zinc-400 hover:text-white"
+                }`}
+              >
+                {leagueData?.calibration.calibrated ? "My League" : "Calibration"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectedTierId(null);
+                  setViewMode("divisions");
+                }}
+                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  viewMode === "divisions" || viewMode === "inspect-tier"
+                    ? "bg-[#22d3ee] text-[#041820] font-bold shadow-sm"
+                    : "text-zinc-400 hover:text-white"
+                }`}
+              >
+                All 6 Divisions
+              </button>
+            </div>
 
-          {/* Three KPI Cards */}
-          <LeagueKpiGrid summary={GOLD_LEAGUE_SUMMARY} />
+            {seasonInfo && (
+              <div className="flex items-center gap-2 text-xs">
+                <Badge
+                  variant="outline"
+                  className="rounded-full border-zinc-800 bg-[#0c101a] px-3 py-1 text-zinc-300 font-semibold"
+                >
+                  <CalendarClock className="h-3.5 w-3.5 text-cyan-400" />
+                  <span>
+                    {seasonInfo.label} • Cutoff in {countdownText}
+                  </span>
+                </Badge>
+              </div>
+            )}
+          </div>
 
-          {/* Division Cutoff Dynamic Spectrum */}
-          <DivisionSpectrumCard summary={GOLD_LEAGUE_SUMMARY} />
+          {isLoading ? (
+            <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-zinc-800/80 bg-[#0c101a] py-20 text-xs text-zinc-400">
+              <Loader2 className="h-5 w-5 animate-spin text-cyan-400" />
+              <span>Loading competitive league ladder...</span>
+            </div>
+          ) : errorMessage ? (
+            <div className="rounded-2xl border border-rose-500/35 bg-rose-500/10 p-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-rose-300">
+              <span>{errorMessage}</span>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  void (isAuthenticated ? myLeagueQuery.refetch() : divisionsQuery.refetch())
+                }
+                className="border-rose-500/40 bg-rose-500/15 text-rose-100 hover:bg-rose-500/25 cursor-pointer"
+              >
+                Retry
+              </Button>
+            </div>
+          ) : viewMode === "inspect-tier" && inspectedTierId ? (
+            <div className="space-y-5">
+              <div className="flex items-center justify-between gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setViewMode("divisions")}
+                  className="rounded-xl border-zinc-800 bg-[#0c101a] text-xs text-zinc-300 hover:text-white cursor-pointer"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>Back to All 6 Divisions</span>
+                </Button>
+              </div>
 
-          {/* League Standings Table + Pagination */}
-          <LeagueStandingsTable
-            players={standings}
-            cohortName={GOLD_LEAGUE_SUMMARY.cohortName}
-            currentUserAvatarUrl={avatarUrl}
-          />
+              {tierStandingsQuery.isPending ? (
+                <div className="flex items-center justify-center gap-2 rounded-2xl border border-zinc-800/80 bg-[#0c101a] py-16 text-xs text-zinc-400">
+                  <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                  <span>Loading standings...</span>
+                </div>
+              ) : tierStandingsQuery.data ? (
+                <>
+                  <LeagueHeroCard
+                    leagueName={tierStandingsQuery.data.tier.name}
+                    tierId={tierStandingsQuery.data.tier.id}
+                    badgeLabel={tierStandingsQuery.data.tier.badgeLabel}
+                    seasonLabel={tierStandingsQuery.data.season.label}
+                    promotionCutoffRank={tierStandingsQuery.data.tier.promotionSlots}
+                    onPlayMatch={handlePlayLeagueMatch}
+                  />
+                  <LeagueStandingsTable
+                    players={inspectedRows}
+                    cohortName={tierStandingsQuery.data.cohortName}
+                    tierId={tierStandingsQuery.data.tier.id}
+                    promotionCutoffRank={tierStandingsQuery.data.tier.promotionSlots}
+                    relegationCutoffRank={Math.max(
+                      1,
+                      inspectedRows.length - tierStandingsQuery.data.tier.relegationSlots
+                    )}
+                    currentUserAvatarUrl={avatarUrl}
+                  />
+                </>
+              ) : null}
+            </div>
+          ) : viewMode === "divisions" ? (
+            <DivisionsOverviewPanel
+              divisions={divisions}
+              calibrated={Boolean(leagueData?.calibration.calibrated)}
+              placementGamesPlayed={leagueData?.calibration.placementGamesPlayed ?? 0}
+              placementGamesRequired={leagueData?.calibration.placementGamesRequired ?? 5}
+              onSelectTier={handleSelectTier}
+              onReturnToMyLeague={() => setViewMode("my-league")}
+            />
+          ) : !isAuthenticated ? (
+            <div className="space-y-6">
+              <LeagueCalibrationCard
+                calibration={{
+                  calibrated: false,
+                  placementGamesPlayed: 0,
+                  placementGamesRequired: 5,
+                  remainingGames: 5,
+                  leagueRating: 1000,
+                  ratingDeviation: 220,
+                  calibratedLr: null,
+                  calibratedAt: null,
+                  assignedTierId: null,
+                  peakTierId: null,
+                  message: "Play 5 rated games to calibrate your league",
+                }}
+                onPlayRatedMatch={() => navigate("/signin")}
+              />
+              <DivisionsOverviewPanel
+                divisions={divisions}
+                calibrated={false}
+                onSelectTier={handleSelectTier}
+              />
+            </div>
+          ) : leagueData && !leagueData.calibration.calibrated ? (
+            <div className="space-y-6">
+              <LeagueCalibrationCard
+                calibration={leagueData.calibration}
+                onPlayRatedMatch={handlePlayLeagueMatch}
+              />
+              <DivisionsOverviewPanel
+                divisions={divisions}
+                calibrated={false}
+                placementGamesPlayed={leagueData.calibration.placementGamesPlayed}
+                placementGamesRequired={leagueData.calibration.placementGamesRequired}
+                onSelectTier={handleSelectTier}
+              />
+            </div>
+          ) : leagueData && leagueData.currentTier && leagueData.needsWeeklyMatchForCohort ? (
+            <div className="space-y-6">
+              <LeagueHeroCard
+                leagueName={leagueData.currentTier.name}
+                tierId={leagueData.currentTier.id}
+                badgeLabel={leagueData.currentTier.badgeLabel}
+                seasonLabel={leagueData.season.label}
+                promotionCutoffRank={leagueData.currentTier.promotionSlots}
+                onPlayMatch={handlePlayLeagueMatch}
+              />
+
+              <Card className="rounded-2xl border border-cyan-500/30 bg-[#0c101a]/95 py-0 ring-0 shadow-xl">
+                <CardContent className="flex flex-col gap-4 p-6 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="space-y-1">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-400">
+                      <Shield className="h-4 w-4" />
+                      <span>{leagueData.season.label} Cohort Entry Ready</span>
+                    </div>
+                    <h2 className="text-lg font-bold text-white">
+                      Play 1 rated match to enter this week&apos;s {leagueData.currentTier.name} cohort
+                    </h2>
+                    <p className="text-xs text-zinc-400">
+                      Your league tier is preserved across weeks. Complete your first rated PvP game this season to be placed into an active cohort and start earning LP.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    onClick={handlePlayLeagueMatch}
+                    className="h-11 shrink-0 rounded-xl bg-[#22d3ee] px-5 text-xs font-bold text-[#041820] hover:bg-[#38e0fa] cursor-pointer"
+                  >
+                    <Swords className="h-4 w-4" />
+                    <span>Enter Weekly Cohort</span>
+                  </Button>
+                </CardContent>
+              </Card>
+
+              <DivisionsOverviewPanel
+                divisions={divisions}
+                calibrated={true}
+                onSelectTier={handleSelectTier}
+              />
+            </div>
+          ) : uiSummary ? (
+            <div className="space-y-5">
+              <LeagueHeroCard
+                leagueName={uiSummary.leagueName}
+                tierId={uiSummary.tierId}
+                badgeLabel={uiSummary.badgeLabel}
+                seasonLabel={uiSummary.seasonLabel}
+                promotionCutoffRank={uiSummary.promotionCutoffRank}
+                nextTierName={uiSummary.nextTierName}
+                onPlayMatch={handlePlayLeagueMatch}
+              />
+
+              <LeagueKpiGrid summary={uiSummary} />
+
+              <DivisionSpectrumCard summary={uiSummary} />
+
+              <LeagueStandingsTable
+                players={uiStandings}
+                cohortName={uiSummary.cohortName}
+                tierId={uiSummary.tierId}
+                nextTierName={uiSummary.nextTierName}
+                previousTierName={uiSummary.previousTierName}
+                promotionCutoffRank={uiSummary.promotionCutoffRank}
+                promotionCutoffLp={uiSummary.promotionCutoffLp}
+                relegationCutoffRank={uiSummary.relegationCutoffRank}
+                relegationCutoffLp={uiSummary.relegationCutoffLp}
+                currentUserAvatarUrl={avatarUrl}
+              />
+            </div>
+          ) : null}
         </main>
       </div>
     </div>

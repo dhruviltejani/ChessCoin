@@ -9,6 +9,7 @@ import gameRoutes from "./routes/gameRoutes.js";
 import pvpRoutes from "./routes/pvpRoutes.js";
 import explorerRoutes from "./routes/explorerRoutes.js";
 import playerArchiveRoutes from "./routes/playerArchiveRoutes.js";
+import leagueRoutes from "./routes/leagueRoutes.js";
 import {
   adminTournamentRouter,
   publicTournamentRouter,
@@ -116,6 +117,7 @@ app.use("/api/v1/games", gameRoutes);
 app.use("/api/v1/pvp", pvpRoutes);
 app.use("/api/v1/explorer", explorerRoutes);
 app.use("/api/v1/players", playerArchiveRoutes);
+app.use("/api/v1/leagues", leagueRoutes);
 app.use("/api/v1/tournaments", publicTournamentRouter);
 app.use("/api/v1/admin/tournaments", adminTournamentRouter);
 

@@ -51,6 +51,7 @@ import {
   fetchGameHistory,
   type TimeClass,
 } from "../lib/gamesApi";
+import { fetchMyLeague } from "../lib/leaguesApi";
 import {
   fetchPublicTournaments,
   formatInr,
@@ -134,6 +135,13 @@ export const Dashboard = () => {
     queryKey: queryKeys.dashboardStats(userId || "anon"),
     queryFn: fetchDashboardStats,
     enabled: isAuthenticated,
+  });
+
+  const myLeagueQuery = useQuery({
+    queryKey: queryKeys.myLeague(userId || "anon"),
+    queryFn: fetchMyLeague,
+    enabled: isAuthenticated,
+    staleTime: 15_000,
   });
 
   const tournamentsQuery = useQuery({
@@ -454,105 +462,278 @@ export const Dashboard = () => {
                 </section>
 
                 {/* 2. CURRENT LEAGUE BANNER */}
-                <section className="rounded-2xl sm:rounded-3xl bg-[#0c101a]/95 border border-zinc-800/80 p-5 sm:p-6 shadow-xl relative overflow-hidden">
-                  <div className="pointer-events-none absolute -right-10 -top-10 h-44 w-44 rounded-full bg-amber-500/5 blur-[60px]" />
+                {(() => {
+                  const leagueOverview = myLeagueQuery.data ?? null;
+                  const calibration = leagueOverview?.calibration;
+                  const leagueSummary = leagueOverview?.summary ?? null;
+                  const currentTier = leagueOverview?.currentTier ?? null;
+                  const seasonEndsAt = leagueOverview?.season?.endsAt;
+                  const leagueNowMs = myLeagueQuery.dataUpdatedAt || initialNowMs;
 
-                  {/* Top Row: Medal & League Name & Action Buttons */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4">
-                    <div className="flex items-center gap-3.5">
-                      <div className="w-11 h-11 rounded-2xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center shrink-0 shadow-lg shadow-amber-500/10">
-                        <Award className="h-6 w-6 text-amber-400" />
-                      </div>
-                      <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 block">
-                          CURRENT LEAGUE
-                        </span>
-                        <h3 className="text-xl sm:text-2xl font-black tracking-wide text-white">
-                          GOLD LEAGUE
-                        </h3>
-                      </div>
-                    </div>
+                  const seasonCountdown = (() => {
+                    if (!seasonEndsAt) return "Weekly Reset";
+                    const diffMs = new Date(seasonEndsAt).getTime() - leagueNowMs;
+                    if (!Number.isFinite(diffMs) || diffMs <= 0) return "Settling";
+                    const totalMins = Math.floor(diffMs / 60_000);
+                    const days = Math.floor(totalMins / (60 * 24));
+                    const hours = Math.floor((totalMins % (60 * 24)) / 60);
+                    const mins = totalMins % 60;
+                    return `${days}d ${hours}h ${mins}m`;
+                  })();
 
-                    <div className="flex items-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => handleNavigateTab("leagues")}
-                        className="px-3.5 py-2 rounded-xl border border-zinc-700/80 bg-zinc-800/40 hover:bg-zinc-800 text-xs font-semibold text-zinc-300 hover:text-white transition cursor-pointer"
-                      >
-                        VIEW LEAGUE
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleNavigateTab("play")}
-                        className="px-4 py-2 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs sm:text-sm font-bold flex items-center gap-1.5 shadow-lg shadow-cyan-500/20 active:scale-[0.98] transition cursor-pointer"
-                      >
-                        <Swords className="h-4 w-4 stroke-[2.2]" />
-                        <span>PLAY LEAGUE GAME</span>
-                      </button>
-                    </div>
-                  </div>
+                  if (isAuthenticated && myLeagueQuery.isPending) {
+                    return (
+                      <section className="rounded-2xl sm:rounded-3xl bg-[#0c101a]/95 border border-zinc-800/80 p-6 shadow-xl flex items-center justify-center gap-2 text-xs text-zinc-400">
+                        <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                        <span>Loading your competitive league status...</span>
+                      </section>
+                    );
+                  }
 
-                  {/* Middle Row: 4 Metric Columns */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-4 border-y border-zinc-800/70">
-                    <div>
-                      <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400 block">
-                        CURRENT POSITION
-                      </span>
-                      <div className="mt-1 text-base sm:text-lg font-bold text-white">
-                        #18 <span className="text-xs text-zinc-400 font-normal">/ 100</span>
-                      </div>
-                    </div>
-                    <div>
-                      <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400 block">
-                        TOTAL POINTS
-                      </span>
-                      <div className="mt-1 text-base sm:text-lg font-bold text-amber-400">
-                        842 pts
-                      </div>
-                    </div>
-                    <div>
-                      <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400 block">
-                        PROMOTION ZONE
-                      </span>
-                      <div className="mt-1 text-base sm:text-lg font-bold text-emerald-400">
-                        Top 25 <span className="text-xs text-emerald-400/80 font-normal">(Safe)</span>
-                      </div>
-                    </div>
-                    <div>
-                      <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400 block">
-                        SEASON CLOSES IN
-                      </span>
-                      <div className="mt-1 text-base sm:text-lg font-bold text-white">
-                        4d 18h 32m
-                      </div>
-                    </div>
-                  </div>
+                  if (!isAuthenticated || !calibration || !calibration.calibrated) {
+                    const played = calibration?.placementGamesPlayed ?? 0;
+                    const required = calibration?.placementGamesRequired ?? 5;
+                    const remaining = Math.max(0, required - played);
+                    const pct = Math.min(100, Math.round((played / Math.max(1, required)) * 100));
 
-                  {/* Bottom Row: Promotion Threshold Progress Bar */}
-                  <div className="pt-4">
-                    <div className="flex items-center justify-between text-xs mb-2">
-                      <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-400">
-                        PROMOTION THRESHOLD PROGRESS
-                      </span>
-                      <span className="text-[11px] font-bold text-amber-400">
-                        68% to Diamond
-                      </span>
-                    </div>
+                    return (
+                      <section className="rounded-2xl sm:rounded-3xl bg-[#0c101a]/95 border border-cyan-500/30 p-5 sm:p-6 shadow-xl relative overflow-hidden">
+                        <div className="pointer-events-none absolute -right-10 -top-10 h-44 w-44 rounded-full bg-cyan-500/10 blur-[60px]" />
 
-                    <div className="w-full h-2 rounded-full bg-zinc-800/90 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-amber-500 to-amber-400 shadow-sm shadow-amber-500/40"
-                        style={{ width: "68%" }}
-                      />
-                    </div>
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4">
+                          <div className="flex items-center gap-3.5">
+                            <div className="w-11 h-11 rounded-2xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center shrink-0 shadow-lg shadow-cyan-500/10">
+                              <Award className="h-6 w-6 text-cyan-400" />
+                            </div>
+                            <div>
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400 block">
+                                LEAGUE CALIBRATION • UNSEEDED
+                              </span>
+                              <h3 className="text-lg sm:text-xl font-black tracking-wide text-white">
+                                Play {required} rated games to calibrate your league
+                              </h3>
+                            </div>
+                          </div>
 
-                    <div className="flex items-center justify-between text-[10px] text-zinc-400 mt-2">
-                      <span>0 pts (Demotion Zone)</span>
-                      <span className="text-zinc-300 font-medium">600 pts (Safe)</span>
-                      <span className="text-amber-400 font-medium">1000 pts (Diamond Qualify)</span>
-                    </div>
-                  </div>
-                </section>
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleNavigateTab("leagues")}
+                              className="px-3.5 py-2 rounded-xl border border-zinc-700/80 bg-zinc-800/40 hover:bg-zinc-800 text-xs font-semibold text-zinc-300 hover:text-white transition cursor-pointer"
+                            >
+                              VIEW LEAGUES
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigate("/play?queue=league&mode=blitz&tc=180%2B2", {
+                                  state: { ...(state || {}), leagueMatch: true },
+                                })
+                              }
+                              className="px-4 py-2 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs sm:text-sm font-bold flex items-center gap-1.5 shadow-lg shadow-cyan-500/20 active:scale-[0.98] transition cursor-pointer"
+                            >
+                              <Swords className="h-4 w-4 stroke-[2.2]" />
+                              <span>PLAY LEAGUE GAME</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="pt-3 border-t border-zinc-800/70 space-y-2.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-400">
+                              CALIBRATION PROGRESS
+                            </span>
+                            <span className="text-[11px] font-bold text-cyan-400 tabular-nums">
+                              {played} / {required} rated games ({remaining} remaining)
+                            </span>
+                          </div>
+
+                          <div className="w-full h-2 rounded-full bg-zinc-800/90 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-all duration-300"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+
+                          <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                            <span>0 games (Unseeded)</span>
+                            <span className="text-zinc-300 font-medium">
+                              Uses separate League Rating (LR) • No ELO impact
+                            </span>
+                            <span className="text-cyan-400 font-medium">
+                              {required} games (Calibrated)
+                            </span>
+                          </div>
+                        </div>
+                      </section>
+                    );
+                  }
+
+                  const tierTitle = (
+                    leagueSummary?.leagueName ??
+                    currentTier?.name ??
+                    "Bronze League"
+                  ).toUpperCase();
+                  const isGrandmaster = (leagueSummary?.tierId ?? currentTier?.id) === "grandmaster";
+                  const targetCutoffRank = isGrandmaster
+                    ? 3
+                    : leagueSummary?.promotionCutoffRank ?? currentTier?.promotionSlots ?? 25;
+                  const inPromoZone = leagueSummary
+                    ? leagueSummary.rank <= targetCutoffRank
+                    : false;
+                  const progressPct = leagueSummary
+                    ? leagueSummary.promotionCutoffLp > 0
+                      ? Math.min(
+                          100,
+                          Math.max(
+                            8,
+                            Math.round((leagueSummary.lp / leagueSummary.promotionCutoffLp) * 100)
+                          )
+                        )
+                      : leagueSummary.lp > 0
+                        ? 100
+                        : 12
+                    : 0;
+
+                  return (
+                    <section className="rounded-2xl sm:rounded-3xl bg-[#0c101a]/95 border border-zinc-800/80 p-5 sm:p-6 shadow-xl relative overflow-hidden">
+                      <div className="pointer-events-none absolute -right-10 -top-10 h-44 w-44 rounded-full bg-amber-500/5 blur-[60px]" />
+
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4">
+                        <div className="flex items-center gap-3.5">
+                          <div className="w-11 h-11 rounded-2xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center shrink-0 shadow-lg shadow-amber-500/10">
+                            <Award className="h-6 w-6 text-amber-400" />
+                          </div>
+                          <div>
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 block">
+                              CURRENT LEAGUE • {leagueOverview?.season?.label?.toUpperCase() ?? "ACTIVE SEASON"}
+                            </span>
+                            <h3 className="text-xl sm:text-2xl font-black tracking-wide text-white">
+                              {tierTitle}
+                            </h3>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => handleNavigateTab("leagues")}
+                            className="px-3.5 py-2 rounded-xl border border-zinc-700/80 bg-zinc-800/40 hover:bg-zinc-800 text-xs font-semibold text-zinc-300 hover:text-white transition cursor-pointer"
+                          >
+                            VIEW LEAGUE
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate("/play?queue=league&mode=blitz&tc=180%2B2", {
+                                state: { ...(state || {}), leagueMatch: true },
+                              })
+                            }
+                            className="px-4 py-2 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs sm:text-sm font-bold flex items-center gap-1.5 shadow-lg shadow-cyan-500/20 active:scale-[0.98] transition cursor-pointer"
+                          >
+                            <Swords className="h-4 w-4 stroke-[2.2]" />
+                            <span>PLAY LEAGUE GAME</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-4 border-y border-zinc-800/70">
+                        <div>
+                          <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400 block">
+                            CURRENT POSITION
+                          </span>
+                          <div className="mt-1 text-base sm:text-lg font-bold text-white tabular-nums">
+                            {leagueSummary ? `#${leagueSummary.rank}` : "—"}{" "}
+                            {leagueSummary ? (
+                              <span className="text-xs text-zinc-400 font-normal">
+                                / {leagueSummary.totalPlayers}
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400 block">
+                            LEAGUE POINTS
+                          </span>
+                          <div className="mt-1 text-base sm:text-lg font-bold text-amber-400 tabular-nums">
+                            {leagueSummary ? `${leagueSummary.lp} LP` : "0 LP"}
+                          </div>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400 block">
+                            {isGrandmaster ? "CROWN ZONE" : "PROMOTION ZONE"}
+                          </span>
+                          <div
+                            className={`mt-1 text-base sm:text-lg font-bold ${
+                              inPromoZone ? "text-emerald-400" : "text-cyan-300"
+                            }`}
+                          >
+                            Top {targetCutoffRank}{" "}
+                            <span className="text-xs font-normal opacity-80">
+                              {leagueSummary
+                                ? inPromoZone
+                                  ? "(Qualifying)"
+                                  : "(Climb)"
+                                : "(Join Cohort)"}
+                            </span>
+                          </div>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-400 block">
+                            SEASON CLOSES IN
+                          </span>
+                          <div className="mt-1 text-base sm:text-lg font-bold text-white tabular-nums">
+                            {seasonCountdown}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="pt-4">
+                        <div className="flex items-center justify-between text-xs mb-2">
+                          <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-400">
+                            {leagueSummary
+                              ? isGrandmaster
+                                ? "CROWN ZONE PROGRESS"
+                                : "PROMOTION THRESHOLD PROGRESS"
+                              : "WEEKLY COHORT STATUS"}
+                          </span>
+                          <span className="text-[11px] font-bold text-amber-400 tabular-nums">
+                            {leagueSummary
+                              ? isGrandmaster
+                                ? `${progressPct}% to Crown`
+                                : `${progressPct}% to ${leagueSummary.nextTierName?.replace(" League", "") ?? "Next Tier"}`
+                              : "Play 1 rated match to join Cohort"}
+                          </span>
+                        </div>
+
+                        <div className="w-full h-2 rounded-full bg-zinc-800/90 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-amber-500 to-amber-400 shadow-sm shadow-amber-500/40 transition-all duration-300"
+                            style={{ width: `${progressPct}%` }}
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between text-[10px] text-zinc-400 mt-2 tabular-nums">
+                          <span>0 LP</span>
+                          <span className="text-zinc-300 font-medium">
+                            {leagueSummary
+                              ? `${leagueSummary.relegationCutoffLp} LP (Safe Cutoff)`
+                              : "Rated PvP games award LP"}
+                          </span>
+                          <span className="text-amber-400 font-medium">
+                            {leagueSummary
+                              ? `${leagueSummary.promotionCutoffLp} LP (${
+                                  isGrandmaster
+                                    ? "Crown Qualify"
+                                    : `${leagueSummary.nextTierName?.replace(" League", "") ?? "Next"} Qualify`
+                                })`
+                              : `League Rating: ${calibration.leagueRating} LR`}
+                          </span>
+                        </div>
+                      </div>
+                    </section>
+                  );
+                })()}
 
                 {/* 3. TOURNAMENTS SECTION */}
                 <section>

@@ -3,8 +3,11 @@ import { apiFetch, resolveBackendBaseUrl } from "./api";
 import { getAuthToken } from "./auth";
 import type { TimeClass } from "./gamesApi";
 
+export type PvPGameMode = "pvp" | "league";
+
 export interface PvpGameSnapshot {
   gameId: string;
+  mode: PvPGameMode;
   status: "created" | "active" | "completed";
   rated: boolean;
   timeControl: string;
@@ -65,6 +68,7 @@ export interface OpponentPresenceEvent {
 
 export interface QueueJoinedPayload {
   ticketId: string;
+  mode?: PvPGameMode;
   timeControl: string;
   timeClass: TimeClass;
   rated: boolean;
@@ -138,8 +142,9 @@ export async function fetchActivePvpGame(): Promise<PvpGameSnapshot | null> {
 export async function createChallengeGame(payload: {
   timeControl: string;
   rated: boolean;
+  mode?: PvPGameMode;
   preferredColor: "w" | "b" | "random";
-}): Promise<{ gameId: string; invitePath: string }> {
+}): Promise<{ gameId: string; mode?: PvPGameMode; invitePath: string }> {
   const res = await apiFetch("/api/v1/pvp/challenge", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -149,7 +154,7 @@ export async function createChallengeGame(payload: {
   if (!res.ok || !data?.success || !data.challenge) {
     throw new Error(data?.message || "Failed to create challenge");
   }
-  return data.challenge as { gameId: string; invitePath: string };
+  return data.challenge as { gameId: string; mode?: PvPGameMode; invitePath: string };
 }
 
 export async function joinChallengeGame(gameId: string): Promise<PvpGameSnapshot> {
@@ -175,6 +180,7 @@ export async function fetchLivePvpGame(gameId: string): Promise<PvpGameSnapshot>
 export async function joinMatchmakingRest(payload: {
   timeControl: string;
   rated: boolean;
+  mode?: PvPGameMode;
 }): Promise<
   | { status: "already_in_game"; game: PvpGameSnapshot }
   | { status: "matched"; game: PvpGameSnapshot }

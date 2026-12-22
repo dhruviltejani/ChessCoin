@@ -397,18 +397,21 @@ export function usePvpSocket(options: UsePvpSocketOptions) {
     };
   }, [gameId, syncCurrentGame]);
 
-  const joinQueue = useCallback((timeControl: string, rated: boolean) => {
-    const socket = socketRef.current;
-    if (!socket?.connected) {
-      optionsRef.current.onSocketError("Connecting to live server; please try again.", true);
-      return;
-    }
-    socket.emit("join_queue", { timeControl, rated }, (ack?: AckPayload) => {
-      if (ack && !ack.ok && ack.error) {
-        optionsRef.current.onSocketError(ack.error, true);
+  const joinQueue = useCallback(
+    (timeControl: string, rated: boolean, mode: "pvp" | "league" = "pvp") => {
+      const socket = socketRef.current;
+      if (!socket?.connected) {
+        optionsRef.current.onSocketError("Connecting to live server; please try again.", true);
+        return;
       }
-    });
-  }, []);
+      socket.emit("join_queue", { timeControl, rated, mode }, (ack?: AckPayload) => {
+        if (ack && !ack.ok && ack.error) {
+          optionsRef.current.onSocketError(ack.error, true);
+        }
+      });
+    },
+    []
+  );
 
   const leaveQueue = useCallback(() => {
     socketRef.current?.emit("leave_queue");

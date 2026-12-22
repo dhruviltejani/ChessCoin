@@ -4,6 +4,7 @@ import {
   Flame,
   Hexagon,
   History,
+  ShieldAlert,
   TrendingUp,
   Trophy,
 } from "lucide-react";
@@ -24,25 +25,46 @@ interface LeagueKpiGridProps {
 }
 
 /**
- * Three-column KPI summary row built with shadcn Card, Badge, and Progress primitives.
+ * Three-column KPI summary row for the player's current league cohort.
  */
 export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
-  const rankBuffer = Math.max(0, summary.promotionCutoffRank - summary.rank);
-  const lpBuffer = summary.lp - summary.promotionCutoffLp;
+  const isGrandmaster = summary.tierId === "grandmaster";
+  const targetRank = isGrandmaster ? 3 : Math.max(1, summary.promotionCutoffRank);
+  const inPromotionZone = summary.rank <= targetRank;
+  const rankBuffer = Math.max(0, targetRank - summary.rank);
+  const ranksNeeded = Math.max(0, summary.rank - targetRank);
+  const lpDiff = summary.lp - summary.promotionCutoffLp;
+
   const totalGames = summary.wins + summary.losses + summary.draws;
   const winPct = totalGames > 0 ? (summary.wins / totalGames) * 100 : 0;
   const lossPct = totalGames > 0 ? (summary.losses / totalGames) * 100 : 0;
   const drawPct = totalGames > 0 ? (summary.draws / totalGames) * 100 : 0;
-  const standingProgressValue = Math.min(
-    100,
-    Math.max(10, Math.round(((summary.totalPlayers - summary.rank) / summary.totalPlayers) * 88))
-  );
+
+  const standingProgressValue =
+    summary.totalPlayers <= 1
+      ? 100
+      : Math.min(
+          100,
+          Math.max(
+            8,
+            Math.round(
+              ((summary.totalPlayers - summary.rank + 1) / summary.totalPlayers) * 100
+            )
+          )
+        );
 
   const cardShellClass =
     "h-full min-h-[228px] justify-between gap-4 rounded-2xl border border-zinc-800/80 bg-[#0c101a]/95 pt-6 pb-0 ring-0 shadow-lg";
 
   const footerClass =
     "mt-auto justify-between border-t border-zinc-800/80 bg-transparent px-6 pt-3.5 pb-6 text-xs sm:text-[13px]";
+
+  const promotionTargetLabel = isGrandmaster
+    ? "Crown Zone (Rank 1–3)"
+    : `Promotion zone (Rank 1–${targetRank})`;
+
+  const lpDeltaTodayLabel =
+    summary.lpToday >= 0 ? `+${summary.lpToday} LP today` : `${summary.lpToday} LP today`;
 
   return (
     <div className="grid w-full grid-cols-1 gap-4 lg:grid-cols-3 xl:gap-5">
@@ -69,23 +91,33 @@ export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
               #{summary.rank}
             </span>
             <span className="text-sm font-medium text-zinc-400">
-              / {summary.totalPlayers} players
+              / {summary.totalPlayers} {summary.totalPlayers === 1 ? "player" : "players"}
             </span>
           </div>
 
           <div className="space-y-2.5">
             <Progress
               value={standingProgressValue}
-              aria-label="Standing progress within promotion zone"
+              aria-label="Standing progress within league cohort"
               className="h-2 bg-zinc-800/90"
-              indicatorClassName="rounded-full bg-emerald-400"
+              indicatorClassName={
+                inPromotionZone
+                  ? "rounded-full bg-emerald-400"
+                  : "rounded-full bg-cyan-400"
+              }
             />
             <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="text-zinc-400">
-                Promotion zone (Rank 1–{summary.promotionCutoffRank})
-              </span>
-              <span className="shrink-0 font-semibold text-emerald-400">
-                Safe by {rankBuffer} ranks
+              <span className="text-zinc-400">{promotionTargetLabel}</span>
+              <span
+                className={`shrink-0 font-semibold ${
+                  inPromotionZone ? "text-emerald-400" : "text-cyan-300"
+                }`}
+              >
+                {inPromotionZone
+                  ? rankBuffer === 0
+                    ? "On cutoff line"
+                    : `Safe by ${rankBuffer} ${rankBuffer === 1 ? "rank" : "ranks"}`
+                  : `${ranksNeeded} ${ranksNeeded === 1 ? "rank" : "ranks"} to target`}
               </span>
             </div>
           </div>
@@ -93,11 +125,21 @@ export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
 
         <CardFooter className={footerClass}>
           <span className="inline-flex items-center gap-1.5 text-zinc-400">
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+            {inPromotionZone ? (
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+            ) : (
+              <ShieldAlert className="h-3.5 w-3.5 text-cyan-400" />
+            )}
             <span>Status</span>
           </span>
-          <span className="font-semibold text-emerald-400 tabular-nums">
-            +{lpBuffer} pts above cutoff
+          <span
+            className={`font-semibold tabular-nums ${
+              lpDiff >= 0 ? "text-emerald-400" : "text-amber-400"
+            }`}
+          >
+            {lpDiff >= 0
+              ? `+${lpDiff} LP above cutoff`
+              : `${Math.abs(lpDiff)} LP needed`}
           </span>
         </CardFooter>
       </Card>
@@ -129,25 +171,35 @@ export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
             </div>
             <Badge
               variant="outline"
-              className="h-auto rounded-full border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-400 tabular-nums"
+              className={`h-auto rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                summary.lpToday >= 0
+                  ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-400"
+                  : "border-rose-500/25 bg-rose-500/10 text-rose-400"
+              }`}
             >
-              +{summary.lpToday} LP today
+              {lpDeltaTodayLabel}
             </Badge>
           </div>
 
           <div className="space-y-1.5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="text-zinc-400">
-                Top {summary.promotionCutoffRank} Cutoff Threshold
+                Top {targetRank} Cutoff Threshold
               </span>
               <span className="shrink-0 font-bold text-white tabular-nums">
                 {summary.promotionCutoffLp} LP
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-zinc-400">Pace to Diamond rank</span>
+              <span className="text-zinc-400">
+                {isGrandmaster
+                  ? "Crown Zone Pace"
+                  : `Pace to ${summary.nextTierName ?? "next tier"}`}
+              </span>
               <span className="shrink-0 font-semibold text-cyan-400 tabular-nums">
-                +{lpBuffer} LP buffer cushion
+                {lpDiff >= 0
+                  ? `+${lpDiff} LP cushion`
+                  : `${Math.abs(lpDiff)} LP to promote`}
               </span>
             </div>
           </div>
@@ -159,7 +211,7 @@ export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
             <span>Weekly Games</span>
           </span>
           <span className="font-semibold text-white tabular-nums">
-            {summary.weeklyMatches} matches completed
+            {summary.weeklyMatches} {summary.weeklyMatches === 1 ? "match" : "matches"} completed
           </span>
         </CardFooter>
       </Card>
@@ -211,18 +263,24 @@ export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
               aria-label={`Win/Loss/Draw ratio: ${summary.wins} wins, ${summary.losses} losses, ${summary.draws} draws`}
               className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full bg-zinc-800/80"
             >
-              <div
-                className="h-full rounded-l-full bg-emerald-400"
-                style={{ width: `${winPct}%` }}
-              />
-              <div
-                className="h-full bg-rose-500"
-                style={{ width: `${lossPct}%` }}
-              />
-              <div
-                className="h-full rounded-r-full bg-zinc-400"
-                style={{ width: `${drawPct}%` }}
-              />
+              {totalGames > 0 ? (
+                <>
+                  <div
+                    className="h-full rounded-l-full bg-emerald-400"
+                    style={{ width: `${winPct}%` }}
+                  />
+                  <div
+                    className="h-full bg-rose-500"
+                    style={{ width: `${lossPct}%` }}
+                  />
+                  <div
+                    className="h-full rounded-r-full bg-zinc-400"
+                    style={{ width: `${drawPct}%` }}
+                  />
+                </>
+              ) : (
+                <div className="h-full w-full bg-zinc-800/80" />
+              )}
             </div>
 
             <div className="flex items-center justify-between gap-2 text-[11px] xl:text-xs">
@@ -247,7 +305,7 @@ export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
                 </span>
               </div>
               <span className="shrink-0 font-semibold text-emerald-400 whitespace-nowrap">
-                Peak form
+                {summary.winStreak >= 3 ? "Peak form" : "Season record"}
               </span>
             </div>
           </div>
@@ -256,10 +314,10 @@ export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
         <CardFooter className={footerClass}>
           <span className="inline-flex items-center gap-1.5 text-zinc-400">
             <Trophy className="h-3.5 w-3.5 text-amber-400" />
-            <span>Competitive ELO</span>
+            <span>League Rating (LR)</span>
           </span>
           <span className="font-bold text-white tabular-nums">
-            {summary.competitiveElo.toLocaleString("en-US")}
+            {summary.leagueRating.toLocaleString("en-US")} LR
           </span>
         </CardFooter>
       </Card>

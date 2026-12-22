@@ -582,9 +582,11 @@ export function buildCanonicalGamePgn(params: CanonicalPgnParams): ReplayGameOut
       ? params.rated
         ? "ChessCoin Rated PvP"
         : "ChessCoin Casual PvP"
-      : params.mode === "bot"
-        ? "ChessCoin Bot Match"
-        : "ChessCoin Local Match";
+      : params.mode === "league"
+        ? "ChessCoin League Match"
+        : params.mode === "bot"
+          ? "ChessCoin Bot Match"
+          : "ChessCoin Local Match";
 
   const headers: Record<string, string> = {
     Event: params.eventName || defaultEvent,

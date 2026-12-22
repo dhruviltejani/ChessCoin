@@ -338,6 +338,7 @@ export function initSocketServer(
         } else if (activeTicket) {
           socket.emit("queue_joined", {
             ticketId: activeTicket.ticketId,
+            mode: activeTicket.mode,
             timeControl: activeTicket.timeControl,
             timeClass: activeTicket.timeClass,
             rated: activeTicket.rated,
@@ -373,6 +374,7 @@ export function initSocketServer(
         if (result.status === "queued") {
           const queuePayload = {
             ticketId: result.ticket.ticketId,
+            mode: result.ticket.mode,
             timeControl: result.ticket.timeControl,
             timeClass: result.ticket.timeClass,
             rated: result.ticket.rated,
