@@ -1,9 +1,19 @@
-import nodemailer from "nodemailer";
 import type { Transporter } from "nodemailer";
 import MailjetImport, {
   type LibraryResponse,
   type SendEmailV3_1,
 } from "node-mailjet";
+
+type NodemailerModule = typeof import("nodemailer");
+let nodemailerModulePromise: Promise<NodemailerModule> | null = null;
+
+async function getNodemailerModule(): Promise<NodemailerModule> {
+  if (!nodemailerModulePromise) {
+    nodemailerModulePromise = import("nodemailer");
+  }
+  const mod = await nodemailerModulePromise;
+  return (mod as unknown as { default?: NodemailerModule }).default ?? mod;
+}
 
 export type MailjetConstructor = typeof MailjetImport.default;
 export type MailjetClientInstance = InstanceType<MailjetConstructor>;
@@ -576,6 +586,7 @@ const getTransporter = async (): Promise<Transporter> => {
     return cachedTransporter;
   }
 
+  const nodemailer = await getNodemailerModule();
   const smtpHost = normalizeEnvValue(process.env.SMTP_HOST);
   const smtpUser = normalizeEnvValue(process.env.SMTP_USER);
   const smtpPass = normalizeEnvValue(process.env.SMTP_PASS);
@@ -641,7 +652,10 @@ const sendEmailViaNodemailer = async (
   }
 
   try {
-    const transporter = await getTransporter();
+    const [nodemailer, transporter] = await Promise.all([
+      getNodemailerModule(),
+      getTransporter(),
+    ]);
     const fromAddress =
       normalizeEnvValue(options.from) ??
       normalizeEnvValue(process.env.EMAIL_FROM) ??

@@ -3,6 +3,7 @@ import crypto from "crypto";
 import { pool, query } from "../config/db.js";
 import {
   PRESET_TIME_CONTROLS,
+  type PvPGameMode,
   type TimeClass,
 } from "../schemas/pvpSchema.js";
 import {
@@ -16,12 +17,17 @@ import {
   DEFAULT_INITIAL_RATING,
   ELO_FORMULA_VERSION,
 } from "../utils/elo.js";
+import { DEFAULT_LEAGUE_RATING } from "../utils/leagueRules.js";
 import {
   liveStateStore,
   type LiveGameState,
   type MatchTicket,
 } from "./liveStateStore.js";
 import { enqueuePostGameJobs } from "./jobQueueService.js";
+import {
+  finalizeLeagueMatchInTransaction,
+  getPlayerLeagueRatingForMatchmaking,
+} from "./leagueService.js";
 
 export class PvpServiceError extends Error {
   statusCode: number;
@@ -36,6 +42,7 @@ export class PvpServiceError extends Error {
 
 export interface PvpGameSnapshot {
   gameId: string;
+  mode: PvPGameMode;
   status: "created" | "active" | "completed";
   rated: boolean;
   timeControl: string;
@@ -133,6 +140,7 @@ function buildSnapshotFromLiveState(
 
   return {
     gameId: state.gameId,
+    mode: state.mode,
     status: state.status,
     rated: state.rated,
     timeControl: state.timeControl,
@@ -253,6 +261,7 @@ export async function getActiveUserGameSnapshot(userId: string): Promise<PvpGame
  * Create an active PvP game in PostgreSQL and initialize its live Redis/in-memory state.
  */
 async function createActivePvpGame(params: {
+  mode: PvPGameMode;
   whiteUserId: string;
   blackUserId: string;
   whiteName: string;
@@ -298,13 +307,14 @@ async function createActivePvpGame(params: {
         black_rating_before,
         started_at
       ) VALUES (
-        $1, $2, $1, 'pvp', $3, $4, $5, $6, $7, $6, $6, 0,
-        'active', '*', 'unknown', $8, $8, '', $9, $10, $11, $12, $13
+        $1, $2, $1, $3, $4, $5, $6, $7, $8, $7, $7, 0,
+        'active', '*', 'unknown', $9, $9, '', $10, $11, $12, $13, $14
       )
       RETURNING id`,
       [
         params.whiteUserId,
         params.blackUserId,
+        params.mode,
         params.rated,
         params.timeControl,
         params.timeClass,
@@ -327,6 +337,7 @@ async function createActivePvpGame(params: {
         gameId,
         params.whiteUserId,
         JSON.stringify({
+          mode: params.mode,
           whiteUserId: params.whiteUserId,
           blackUserId: params.blackUserId,
           timeControl: params.timeControl,
@@ -346,6 +357,7 @@ async function createActivePvpGame(params: {
   const nowMs = Date.now();
   const liveState: LiveGameState = {
     gameId,
+    mode: params.mode,
     whiteUserId: params.whiteUserId,
     blackUserId: params.blackUserId,
     whiteName: params.whiteName,
@@ -383,7 +395,7 @@ async function createActivePvpGame(params: {
 
 export async function joinMatchmaking(
   userId: string,
-  input: { timeControl: string; rated: boolean }
+  input: { timeControl: string; rated: boolean; mode?: PvPGameMode }
 ): Promise<
   | { status: "already_in_game"; game: PvpGameSnapshot }
   | { status: "matched"; game: PvpGameSnapshot }
@@ -394,11 +406,23 @@ export async function joinMatchmaking(
     return { status: "already_in_game", game: existing };
   }
 
+  const mode: PvPGameMode = input.mode ?? "pvp";
+  const effectiveRated = mode === "league" ? true : input.rated;
   const tc = resolveTimeControlConfig(input.timeControl);
-  const player = await getUserProfileAndRating(userId, tc.timeClass);
+
+  const player =
+    mode === "league"
+      ? await getPlayerLeagueRatingForMatchmaking(userId).then((lr) => ({
+          userId: lr.userId,
+          displayName: lr.displayName,
+          handle: lr.handle,
+          rating: lr.leagueRating,
+        }))
+      : await getUserProfileAndRating(userId, tc.timeClass);
 
   const ticket: MatchTicket = {
     ticketId: crypto.randomUUID(),
+    mode,
     userId,
     displayName: player.displayName,
     handle: player.handle,
@@ -407,7 +431,7 @@ export async function joinMatchmaking(
     timeClass: tc.timeClass,
     baseTimeMs: tc.baseTimeMs,
     incrementMs: tc.incrementMs,
-    rated: input.rated,
+    rated: effectiveRated,
     enqueuedAtMs: Date.now(),
   };
 
@@ -423,6 +447,7 @@ export async function joinMatchmaking(
   const black = creatorIsWhite ? opponent : ticket;
 
   const game = await createActivePvpGame({
+    mode,
     whiteUserId: white.userId,
     blackUserId: black.userId,
     whiteName: white.displayName,
@@ -433,7 +458,7 @@ export async function joinMatchmaking(
     timeClass: tc.timeClass,
     baseTimeMs: tc.baseTimeMs,
     incrementMs: tc.incrementMs,
-    rated: input.rated,
+    rated: effectiveRated,
   });
 
   return { status: "matched", game };
@@ -452,7 +477,12 @@ export async function getUserMatchTicket(userId: string): Promise<MatchTicket | 
  */
 export async function createChallengeGame(
   userId: string,
-  input: { timeControl: string; rated: boolean; preferredColor: "w" | "b" | "random" }
+  input: {
+    timeControl: string;
+    rated: boolean;
+    mode?: PvPGameMode;
+    preferredColor: "w" | "b" | "random";
+  }
 ) {
   const existing = await getActiveUserGameSnapshot(userId);
   if (existing) {
@@ -463,8 +493,18 @@ export async function createChallengeGame(
     );
   }
 
+  const mode: PvPGameMode = input.mode ?? "pvp";
+  const effectiveRated = mode === "league" ? true : input.rated;
   const tc = resolveTimeControlConfig(input.timeControl);
-  const creator = await getUserProfileAndRating(userId, tc.timeClass);
+  const creator =
+    mode === "league"
+      ? await getPlayerLeagueRatingForMatchmaking(userId).then((lr) => ({
+          userId: lr.userId,
+          displayName: lr.displayName,
+          handle: lr.handle,
+          rating: lr.leagueRating,
+        }))
+      : await getUserProfileAndRating(userId, tc.timeClass);
   const creatorColor: "w" | "b" =
     input.preferredColor === "random"
       ? Math.random() < 0.5
@@ -497,15 +537,16 @@ export async function createChallengeGame(
       white_rating_before,
       black_rating_before
     ) VALUES (
-      $1, $2, $3, 'pvp', $4, $5, $6, $7, $8, $7, $7, 0,
-      'created', '*', 'unknown', $9, $9, '', $10, $11, $12, $13
+      $1, $2, $3, $4, $5, $6, $7, $8, $9, $8, $8, 0,
+      'created', '*', 'unknown', $10, $10, '', $11, $12, $13, $14
     )
     RETURNING id`,
     [
       creatorColor === "w" ? creator.userId : null,
       creatorColor === "b" ? creator.userId : null,
       creator.userId,
-      input.rated,
+      mode,
+      effectiveRated,
       tc.timeControl,
       tc.timeClass,
       tc.baseTimeMs,
@@ -521,9 +562,10 @@ export async function createChallengeGame(
   const gameId = res.rows[0].id as string;
   return {
     gameId,
+    mode,
     timeControl: tc.timeControl,
     timeClass: tc.timeClass,
-    rated: input.rated,
+    rated: effectiveRated,
     creatorColor,
     invitePath: `/pvp/${gameId}`,
   };
@@ -543,6 +585,7 @@ export async function joinChallengeGame(userId: string, gameId: string): Promise
   }
 
   const client = await pool.connect();
+  let mode: PvPGameMode = "pvp";
   let whiteUserId = "";
   let blackUserId = "";
   let timeControl = "600+0";
@@ -559,7 +602,7 @@ export async function joinChallengeGame(userId: string, gameId: string): Promise
   try {
     await client.query("BEGIN");
     const gameRes = await client.query(
-      `SELECT id, white_player_id, black_player_id, status, rated, time_control, time_class,
+      `SELECT id, mode, white_player_id, black_player_id, status, rated, time_control, time_class,
               base_time_ms, increment_ms, white_name, black_name, white_rating_before, black_rating_before
        FROM games
        WHERE id = $1
@@ -587,13 +630,25 @@ export async function joinChallengeGame(userId: string, gameId: string): Promise
       throw new PvpServiceError("Waiting for an opponent to accept your challenge", 400);
     }
 
+    mode = row.mode === "league" ? "league" : "pvp";
     timeControl = row.time_control as string;
     timeClass = row.time_class as TimeClass;
     baseTimeMs = Number(row.base_time_ms);
     incrementMs = Number(row.increment_ms);
     rated = Boolean(row.rated);
 
-    const joiner = await getUserProfileAndRating(userId, timeClass);
+    const defaultRatingFallback =
+      mode === "league" ? DEFAULT_LEAGUE_RATING : DEFAULT_INITIAL_RATING;
+
+    const joiner =
+      mode === "league"
+        ? await getPlayerLeagueRatingForMatchmaking(userId).then((lr) => ({
+            userId: lr.userId,
+            displayName: lr.displayName,
+            handle: lr.handle,
+            rating: lr.leagueRating,
+          }))
+        : await getUserProfileAndRating(userId, timeClass);
 
     if (!row.white_player_id) {
       whiteUserId = joiner.userId;
@@ -601,11 +656,11 @@ export async function joinChallengeGame(userId: string, gameId: string): Promise
       whiteRating = joiner.rating;
       blackUserId = row.black_player_id as string;
       blackName = row.black_name as string;
-      blackRating = Number(row.black_rating_before ?? DEFAULT_INITIAL_RATING);
+      blackRating = Number(row.black_rating_before ?? defaultRatingFallback);
     } else {
       whiteUserId = row.white_player_id as string;
       whiteName = row.white_name as string;
-      whiteRating = Number(row.white_rating_before ?? DEFAULT_INITIAL_RATING);
+      whiteRating = Number(row.white_rating_before ?? defaultRatingFallback);
       blackUserId = joiner.userId;
       blackName = joiner.displayName;
       blackRating = joiner.rating;
@@ -655,6 +710,7 @@ export async function joinChallengeGame(userId: string, gameId: string): Promise
   const nowMs = Date.now();
   const liveState: LiveGameState = {
     gameId,
+    mode,
     whiteUserId,
     blackUserId,
     whiteName,
@@ -700,7 +756,7 @@ export async function getPvpGameSnapshot(gameId: string): Promise<PvpGameSnapsho
   }
 
   const res = await query(
-    `SELECT id, white_player_id, black_player_id, status, rated, time_control, time_class,
+    `SELECT id, mode, white_player_id, black_player_id, status, rated, time_control, time_class,
             base_time_ms, increment_ms, white_clock_ms, black_clock_ms, sequence_no,
             initial_fen, final_fen, tcn, move_timestamps_ms, result, termination,
             white_name, black_name, white_rating_before, white_rating_after,
@@ -716,15 +772,19 @@ export async function getPvpGameSnapshot(gameId: string): Promise<PvpGameSnapsho
   }
 
   const row = res.rows[0];
+  const mode: PvPGameMode = row.mode === "league" ? "league" : "pvp";
+  const fallbackRating =
+    mode === "league" ? DEFAULT_LEAGUE_RATING : DEFAULT_INITIAL_RATING;
   const fen = (row.final_fen as string | null) || (row.initial_fen as string);
   const turn = (fen.split(" ")[1] === "b" ? "b" : "w") as "w" | "b";
-  const whiteBefore = Number(row.white_rating_before ?? DEFAULT_INITIAL_RATING);
-  const blackBefore = Number(row.black_rating_before ?? DEFAULT_INITIAL_RATING);
+  const whiteBefore = Number(row.white_rating_before ?? fallbackRating);
+  const blackBefore = Number(row.black_rating_before ?? fallbackRating);
   const whiteAfter = row.white_rating_after !== null ? Number(row.white_rating_after) : whiteBefore;
   const blackAfter = row.black_rating_after !== null ? Number(row.black_rating_after) : blackBefore;
 
   return {
     gameId: row.id as string,
+    mode,
     status: row.status as "created" | "active" | "completed",
     rated: Boolean(row.rated),
     timeControl: row.time_control as string,
@@ -799,8 +859,51 @@ async function finalizePvpGame(
       return getPvpGameSnapshot(state.gameId);
     }
 
-    if (state.rated) {
-      // Load up-to-date ratings inside transaction
+    const whiteOutcome =
+      outcome.result === "1-0" ? "win" : outcome.result === "0-1" ? "loss" : "draw";
+    const blackOutcome =
+      outcome.result === "0-1" ? "win" : outcome.result === "1-0" ? "loss" : "draw";
+
+    const replay = buildCanonicalGamePgn({
+      mode: state.mode,
+      rated: state.rated,
+      initialFen: state.initialFen,
+      tcn: state.tcn,
+      moveTimestampsMs: state.moveTimestampsMs,
+      timeControl: state.timeControl,
+      result: outcome.result,
+      termination: outcome.termination,
+      whiteName: state.whiteName,
+      blackName: state.blackName,
+      whiteRating: state.whiteRating,
+      blackRating: state.blackRating,
+      startedAt: state.startedAtIso,
+      endedAt,
+    });
+
+    const pgn = replay.valid ? replay.pgn : "";
+    const plyCount = replay.valid ? replay.plyCount : state.moveTimestampsMs.length;
+
+    if (state.mode === "league") {
+      // League matches NEVER update standard Chess ELO (player_ratings / rating_history).
+      // They use the dedicated Glicko-style League Rating (LR) & weekly cohort LP system.
+      const leagueRes = await finalizeLeagueMatchInTransaction(client, {
+        gameId: state.gameId,
+        whiteUserId: state.whiteUserId,
+        blackUserId: state.blackUserId,
+        timeClass: state.timeClass,
+        whiteOutcome,
+        blackOutcome,
+        plyCount,
+        termination: outcome.termination,
+      });
+
+      whiteRatingAfter = leagueRes.whiteLrAfter;
+      blackRatingAfter = leagueRes.blackLrAfter;
+      whiteDelta = leagueRes.whiteLrDelta;
+      blackDelta = leagueRes.blackLrDelta;
+    } else if (state.rated) {
+      // Standard PvP rated games update Bullet/Blitz/Rapid/Classical Chess ELO only.
       const [wRatingRes, bRatingRes] = await Promise.all([
         client.query(
           "SELECT rating, games_count FROM player_ratings WHERE user_id = $1 AND time_class = $2 FOR UPDATE",
@@ -897,26 +1000,6 @@ async function finalizePvpGame(
       await upsertRating(state.blackUserId, bCalc, blackScore, bGames);
     }
 
-    const replay = buildCanonicalGamePgn({
-      mode: "pvp",
-      rated: state.rated,
-      initialFen: state.initialFen,
-      tcn: state.tcn,
-      moveTimestampsMs: state.moveTimestampsMs,
-      timeControl: state.timeControl,
-      result: outcome.result,
-      termination: outcome.termination,
-      whiteName: state.whiteName,
-      blackName: state.blackName,
-      whiteRating: state.whiteRating,
-      blackRating: state.blackRating,
-      startedAt: state.startedAtIso,
-      endedAt,
-    });
-
-    const pgn = replay.valid ? replay.pgn : "";
-    const plyCount = replay.valid ? replay.plyCount : state.moveTimestampsMs.length;
-
     await client.query(
       `UPDATE games
        SET status = 'completed',
@@ -952,18 +1035,13 @@ async function finalizePvpGame(
       ]
     );
 
-    const whiteOutcome =
-      outcome.result === "1-0" ? "win" : outcome.result === "0-1" ? "loss" : "draw";
-    const blackOutcome =
-      outcome.result === "0-1" ? "win" : outcome.result === "1-0" ? "loss" : "draw";
-
     const insertPlayerGameSql = `
       INSERT INTO player_games (
         user_id, game_id, ended_at, color, outcome, result, termination, mode, rated,
         time_control, time_class, opponent_id, opponent_bot_id, opponent_name, opponent_rating,
         user_rating_after, rating_delta, user_accuracy, ply_count
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, 'pvp', $8, $9, $10, $11, NULL, $12, $13, $14, $15, NULL, $16
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, $13, $14, $15, $16, NULL, $17
       )
       ON CONFLICT (user_id, game_id) DO NOTHING
     `;
@@ -976,6 +1054,7 @@ async function finalizePvpGame(
       whiteOutcome,
       outcome.result,
       outcome.termination,
+      state.mode,
       state.rated,
       state.timeControl,
       state.timeClass,
@@ -995,6 +1074,7 @@ async function finalizePvpGame(
       blackOutcome,
       outcome.result,
       outcome.termination,
+      state.mode,
       state.rated,
       state.timeControl,
       state.timeClass,

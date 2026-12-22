@@ -47,9 +47,19 @@ type AckCallback = (response: Record<string, unknown>) => void;
 
 class SocketRateLimiter {
   private buckets = new Map<string, number[]>();
+  private lastPruneMs = 0;
 
   allow(bucketKey: string, maxEvents: number, windowMs: number): boolean {
     const now = Date.now();
+    if (now - this.lastPruneMs > 60_000 && this.buckets.size > 500) {
+      this.lastPruneMs = now;
+      for (const [key, timestamps] of this.buckets.entries()) {
+        if (timestamps.length === 0 || now - timestamps[timestamps.length - 1] > 60_000) {
+          this.buckets.delete(key);
+        }
+      }
+    }
+
     const existing = this.buckets.get(bucketKey);
     if (!existing) {
       this.buckets.set(bucketKey, [now]);
@@ -338,6 +348,7 @@ export function initSocketServer(
         } else if (activeTicket) {
           socket.emit("queue_joined", {
             ticketId: activeTicket.ticketId,
+            mode: activeTicket.mode,
             timeControl: activeTicket.timeControl,
             timeClass: activeTicket.timeClass,
             rated: activeTicket.rated,
@@ -373,6 +384,7 @@ export function initSocketServer(
         if (result.status === "queued") {
           const queuePayload = {
             ticketId: result.ticket.ticketId,
+            mode: result.ticket.mode,
             timeControl: result.ticket.timeControl,
             timeClass: result.ticket.timeClass,
             rated: result.ticket.rated,

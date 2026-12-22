@@ -21,14 +21,19 @@ export const PRESET_TIME_CONTROLS: Record<
   "3600+0": { timeControl: "3600+0", timeClass: "classical", baseTimeMs: 3_600_000, incrementMs: 0 },
 };
 
+export const GAME_MODE_VALUES = ["pvp", "league"] as const;
+export type PvPGameMode = (typeof GAME_MODE_VALUES)[number];
+
 export const joinQueueSchema = z.object({
   timeControl: z.string().trim().default("180+0"),
   rated: z.boolean().default(true),
+  mode: z.enum(GAME_MODE_VALUES).default("pvp"),
 });
 
 export const createChallengeSchema = z.object({
   timeControl: z.string().trim().default("600+0"),
   rated: z.boolean().default(true),
+  mode: z.enum(GAME_MODE_VALUES).default("pvp"),
   preferredColor: z.enum(["w", "b", "random"]).default("random"),
 });
 

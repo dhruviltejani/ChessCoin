@@ -31,8 +31,10 @@ import {
   fetchMyRatings,
   joinMatchmakingRest,
   leaveMatchmakingRest,
+  type PvPGameMode,
   type PvpGameSnapshot,
 } from "../lib/pvpApi";
+import { fetchMyLeague } from "../lib/leaguesApi";
 import { usePvpSocket } from "../hooks/usePvpSocket";
 import { queryKeys } from "../lib/queryClient";
 
@@ -392,6 +394,28 @@ export const PlayPage: React.FC = () => {
     [location.search]
   );
 
+  const locationStateObj =
+    location.state && typeof location.state === "object"
+      ? (location.state as { leagueMatch?: boolean })
+      : null;
+
+  const urlQueueParam = useMemo(() => {
+    const q = new URLSearchParams(location.search).get("queue")?.trim().toLowerCase();
+    if (q === "league") return "league" as const;
+    if (q === "pvp" || q === "standard") return "pvp" as const;
+    return locationStateObj?.leagueMatch ? ("league" as const) : null;
+  }, [location.search, locationStateObj?.leagueMatch]);
+
+  const [manualQueueMode, setManualQueueMode] = useState<{
+    searchKey: string;
+    queueMode: PvPGameMode;
+  } | null>(null);
+
+  const queueMode: PvPGameMode =
+    manualQueueMode !== null && manualQueueMode.searchKey === location.search
+      ? manualQueueMode.queueMode
+      : (urlQueueParam ?? "pvp");
+
   const [manualSelection, setManualSelection] = useState<{
     searchKey: string;
     mode: TimeClass;
@@ -441,6 +465,13 @@ export const PlayPage: React.FC = () => {
     enabled: Boolean(authToken),
   });
 
+  const myLeagueQuery = useQuery({
+    queryKey: queryKeys.myLeague(userId || "anon"),
+    queryFn: fetchMyLeague,
+    enabled: Boolean(authToken),
+    staleTime: 15_000,
+  });
+
   const ratings = ratingsQuery.data ?? null;
   const historyItems = useMemo(
     () => recentHistoryQuery.data?.items ?? [],
@@ -481,6 +512,7 @@ export const PlayPage: React.FC = () => {
     mutationFn: (vars: {
       timeControl: string;
       rated: boolean;
+      mode: PvPGameMode;
       preferredColor: "w" | "b" | "random";
       timeControlLabel: string;
       friendName: string;
@@ -488,6 +520,7 @@ export const PlayPage: React.FC = () => {
       createChallengeGame({
         timeControl: vars.timeControl,
         rated: vars.rated,
+        mode: vars.mode,
         preferredColor: vars.preferredColor,
       }),
     onMutate: () => {
@@ -631,14 +664,18 @@ export const PlayPage: React.FC = () => {
 
     if (isConnected) {
       setSearchingTc(chosenTc);
-      joinQueue(chosenTc, true);
+      joinQueue(chosenTc, true, queueMode);
       return;
     }
 
     // Fallback to REST matchmaking if WebSocket is still connecting
     try {
       setSearchingTc(chosenTc);
-      const res = await joinMatchmakingRest({ timeControl: chosenTc, rated: true });
+      const res = await joinMatchmakingRest({
+        timeControl: chosenTc,
+        rated: true,
+        mode: queueMode,
+      });
       if (res.status === "matched" || res.status === "already_in_game") {
         matchedNavigatingRef.current = true;
         setSearchingTc(null);
@@ -664,6 +701,7 @@ export const PlayPage: React.FC = () => {
       .mutateAsync({
         timeControl: activePreset.tc,
         rated: true,
+        mode: queueMode,
         preferredColor: "random",
         timeControlLabel: `${activeModeConfig.title} (${activePreset.shortLabel})`,
         friendName: selectedFriend.name,
@@ -777,14 +815,49 @@ export const PlayPage: React.FC = () => {
         </header>
 
         <div className="p-4 sm:p-6 lg:px-8 lg:py-7 max-w-[1680px] w-full space-y-6 relative z-10">
-          {/* Page Header */}
-          <header className="space-y-1.5">
-            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white uppercase">
-              PLAY
-            </h1>
-            <p className="text-xs sm:text-sm text-zinc-400 max-w-2xl leading-relaxed">
-              Select a time control to jump into matchmaking, challenge friends directly, or review your recent match performance.
-            </p>
+          {/* Page Header + Queue Mode Switcher */}
+          <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+            <div className="space-y-1.5">
+              <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white uppercase">
+                PLAY
+              </h1>
+              <p className="text-xs sm:text-sm text-zinc-400 max-w-2xl leading-relaxed">
+                {queueMode === "league"
+                  ? "League Match Queue — Earn League Rating (LR) & weekly cohort LP. Standard Chess ELO is not affected."
+                  : "Standard PvP Queue — Compete for official Bullet, Blitz, Rapid, and Classical Chess ELO."}
+              </p>
+            </div>
+
+            <div className="inline-flex items-center gap-1 rounded-xl border border-white/[0.08] bg-[#12141a] p-1 self-start lg:self-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  if (searchingTc) void handleCancelMatchmaking();
+                  setManualQueueMode({ searchKey: location.search, queueMode: "pvp" });
+                }}
+                className={`rounded-lg px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+                  queueMode === "pvp"
+                    ? "bg-[#22d3ee] text-[#051821] shadow-sm"
+                    : "text-zinc-400 hover:text-white"
+                }`}
+              >
+                Standard PvP (Chess ELO)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (searchingTc) void handleCancelMatchmaking();
+                  setManualQueueMode({ searchKey: location.search, queueMode: "league" });
+                }}
+                className={`rounded-lg px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+                  queueMode === "league"
+                    ? "bg-amber-400 text-[#1a1204] shadow-sm"
+                    : "text-zinc-400 hover:text-white"
+                }`}
+              >
+                League Match (LR &amp; LP)
+              </button>
+            </div>
           </header>
 
           {/* Optional Active Match / Queue / Error Banner */}
@@ -1320,6 +1393,22 @@ export const PlayPage: React.FC = () => {
                   </h2>
                   <BadgeCheck className="h-4 w-4 text-cyan-400" />
                 </div>
+
+                {authToken && myLeagueQuery.data && (
+                  <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300 block">
+                        {myLeagueQuery.data.currentTier?.name ?? "League Calibration"}
+                      </span>
+                      <span className="text-[11px] text-zinc-300">
+                        Separate League Rating
+                      </span>
+                    </div>
+                    <span className="text-sm font-extrabold font-mono text-amber-300 tabular-nums">
+                      {myLeagueQuery.data.calibration.leagueRating.toLocaleString()} LR
+                    </span>
+                  </div>
+                )}
 
                 <div className="space-y-2.5">
                   {statRows.map(({ mode, rating, delta }) => {

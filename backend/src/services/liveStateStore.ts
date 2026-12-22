@@ -1,9 +1,10 @@
 import { Redis } from "ioredis";
 import crypto from "crypto";
-import type { TimeClass } from "../schemas/pvpSchema.js";
+import type { PvPGameMode, TimeClass } from "../schemas/pvpSchema.js";
 
 export interface LiveGameState {
   gameId: string;
+  mode: PvPGameMode;
   whiteUserId: string;
   blackUserId: string;
   whiteName: string;
@@ -32,6 +33,7 @@ export interface LiveGameState {
 
 export interface MatchTicket {
   ticketId: string;
+  mode: PvPGameMode;
   userId: string;
   displayName: string;
   handle: string;
@@ -71,6 +73,14 @@ function isEloCompatible(ticketA: MatchTicket, ticketB: MatchTicket, nowMs: numb
     (nowMs - ticketA.enqueuedAtMs) / 1000,
     (nowMs - ticketB.enqueuedAtMs) / 1000
   );
+  // League Rating (LR) has larger initial placement swings (+/-90 per game),
+  // so allow +/-250 LR initially; standard PvP ELO starts at +/-150 Elo.
+  if (ticketA.mode === "league" || ticketB.mode === "league") {
+    if (maxWaitSec >= 8) return true;
+    const tolerance = 250 + maxWaitSec * 50;
+    return Math.abs(ticketA.rating - ticketB.rating) <= tolerance;
+  }
+
   // Start at +/- 150 Elo, expand 25 Elo/sec, open to any rating after 12 seconds
   if (maxWaitSec >= 12) return true;
   const tolerance = 150 + maxWaitSec * 25;
@@ -84,6 +94,32 @@ class InMemoryLiveStateStore implements LiveStateStore {
   private deadlines = new Map<string, number>();
   private userActiveGame = new Map<string, string>();
   private ticketsByUser = new Map<string, MatchTicket>();
+  private lastPruneMs = 0;
+
+  private pruneStaleEntries(nowMs: number): void {
+    if (nowMs - this.lastPruneMs < 60_000) return;
+    this.lastPruneMs = nowMs;
+
+    const maxGameAgeMs = DEFAULT_GAME_TTL_SECONDS * 1000;
+    for (const [gameId, game] of this.games.entries()) {
+      if (nowMs - game.lastMoveEpochMs > maxGameAgeMs) {
+        this.games.delete(gameId);
+        this.deadlines.delete(gameId);
+        if (this.userActiveGame.get(game.whiteUserId) === gameId) {
+          this.userActiveGame.delete(game.whiteUserId);
+        }
+        if (this.userActiveGame.get(game.blackUserId) === gameId) {
+          this.userActiveGame.delete(game.blackUserId);
+        }
+      }
+    }
+
+    for (const [uid, ticket] of this.ticketsByUser.entries()) {
+      if (nowMs - ticket.enqueuedAtMs > MATCH_TICKET_TTL_MS) {
+        this.ticketsByUser.delete(uid);
+      }
+    }
+  }
 
   async getLiveGame(gameId: string): Promise<LiveGameState | null> {
     const g = this.games.get(gameId);
@@ -128,6 +164,7 @@ class InMemoryLiveStateStore implements LiveStateStore {
   }
 
   async getExpiredGameIds(nowEpochMs: number): Promise<string[]> {
+    this.pruneStaleEntries(nowEpochMs);
     const expired: string[] = [];
     for (const [gameId, deadline] of this.deadlines.entries()) {
       if (deadline <= nowEpochMs) {
@@ -174,7 +211,11 @@ class InMemoryLiveStateStore implements LiveStateStore {
         continue;
       }
       if (uid === ticket.userId) continue;
-      if (candidate.timeControl !== ticket.timeControl || candidate.rated !== ticket.rated) {
+      if (
+        (candidate.mode ?? "pvp") !== (ticket.mode ?? "pvp") ||
+        candidate.timeControl !== ticket.timeControl ||
+        candidate.rated !== ticket.rated
+      ) {
         continue;
       }
       if (!isEloCompatible(ticket, candidate, now)) {
@@ -234,8 +275,8 @@ class RedisLiveStateStore implements LiveStateStore {
     return `user:active_game:${userId}`;
   }
 
-  private queueKey(timeControl: string, rated: boolean) {
-    return `match_queue:${timeControl}:${rated ? "rated" : "casual"}`;
+  private queueKey(mode: PvPGameMode, timeControl: string, rated: boolean) {
+    return `match_queue:${mode}:${timeControl}:${rated ? "rated" : "casual"}`;
   }
 
   private userTicketKey(userId: string) {
@@ -320,7 +361,7 @@ class RedisLiveStateStore implements LiveStateStore {
 
   async enqueueMatchTicket(ticket: MatchTicket): Promise<void> {
     await this.cancelMatchTicket(ticket.userId);
-    const qKey = this.queueKey(ticket.timeControl, ticket.rated);
+    const qKey = this.queueKey(ticket.mode ?? "pvp", ticket.timeControl, ticket.rated);
     await this.redis.set(this.userTicketKey(ticket.userId), JSON.stringify(ticket), "EX", 600);
     await this.redis.zadd(qKey, String(ticket.rating), ticket.userId);
   }
@@ -336,7 +377,7 @@ class RedisLiveStateStore implements LiveStateStore {
   }
 
   async findAndClaimOpponent(ticket: MatchTicket): Promise<MatchTicket | null> {
-    const qKey = this.queueKey(ticket.timeControl, ticket.rated);
+    const qKey = this.queueKey(ticket.mode ?? "pvp", ticket.timeControl, ticket.rated);
     const candidateIds = await this.redis.zrange(qKey, 0, 50);
     const now = Date.now();
 
@@ -367,7 +408,10 @@ class RedisLiveStateStore implements LiveStateStore {
     const raw = await this.redis.get(this.userTicketKey(userId));
     if (raw) {
       const existing = JSON.parse(raw) as MatchTicket;
-      await this.redis.zrem(this.queueKey(existing.timeControl, existing.rated), userId);
+      await this.redis.zrem(
+        this.queueKey(existing.mode ?? "pvp", existing.timeControl, existing.rated),
+        userId
+      );
       await this.redis.del(this.userTicketKey(userId));
     }
   }

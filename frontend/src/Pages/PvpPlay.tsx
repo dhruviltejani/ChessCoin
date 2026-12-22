@@ -36,6 +36,7 @@ import {
   type GamePresenceSnapshot,
   type PvpGameSnapshot,
 } from "../lib/pvpApi";
+import { fetchMyLeague } from "../lib/leaguesApi";
 import { usePvpSocket } from "../hooks/usePvpSocket";
 import { buildClientPgn, copyTextToClipboard, type ClientGameResult } from "../lib/pgn";
 import { queryKeys } from "../lib/queryClient";
@@ -81,6 +82,13 @@ export const PvpPlayPage: React.FC = () => {
   const snapshot = gameId && rawSnapshot?.gameId === gameId ? rawSnapshot : null;
   const activePresence =
     gameId && gamePresence?.gameId === gameId ? gamePresence : null;
+
+  const myLeagueQuery = useQuery({
+    queryKey: queryKeys.myLeague(userId || "anon"),
+    queryFn: fetchMyLeague,
+    enabled: Boolean(authToken && snapshot?.status === "completed" && snapshot?.mode === "league"),
+    staleTime: 0,
+  });
 
   // Interactive board state
   const [boardOrientation, setBoardOrientation] = useState<"white" | "black">("white");
@@ -185,6 +193,9 @@ export const PvpPlayPage: React.FC = () => {
         setShowGameOverModal(true);
         chessSound.playDraw();
         void queryClient.invalidateQueries({ queryKey: ["myRatings"] });
+        void queryClient.invalidateQueries({ queryKey: ["myLeague"] });
+        void queryClient.invalidateQueries({ queryKey: ["leagueDivisions"] });
+        void queryClient.invalidateQueries({ queryKey: ["leagueTierStandings"] });
         void queryClient.invalidateQueries({ queryKey: ["dashboardStats"] });
         void queryClient.invalidateQueries({ queryKey: ["gameHistory"] });
         void queryClient.invalidateQueries({ queryKey: ["explorerPosition"] });
@@ -696,7 +707,7 @@ export const PvpPlayPage: React.FC = () => {
             <div className="flex items-center gap-2">
               <Swords className="h-4 w-4 text-cyan-400" />
               <span className="text-xs sm:text-sm font-bold tracking-wider uppercase">
-                Live PvP Arena
+                {snapshot?.mode === "league" ? "League Match Arena (LR)" : "Live PvP Arena"}
               </span>
             </div>
           </div>
@@ -1005,22 +1016,54 @@ export const PvpPlayPage: React.FC = () => {
                   )}
 
                   {snapshot.status === "completed" && (
-                    <div className="grid grid-cols-2 gap-2.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/games/${snapshot.gameId}`)}
-                        className="py-2.5 px-3 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        <span>Analyze</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => navigate("/play", { state: location.state })}
-                        className="py-2.5 px-3 rounded-xl border border-zinc-800 bg-[#0c101a] hover:bg-zinc-900 text-xs font-semibold text-zinc-200 cursor-pointer transition"
-                      >
-                        New Match
-                      </button>
+                    <div className="space-y-2.5 shrink-0">
+                      {snapshot.mode === "league" && authToken && myLeagueQuery.data && (
+                        <button
+                          type="button"
+                          onClick={() => navigate("/leagues", { state: location.state })}
+                          className="w-full rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/15 px-3 py-2 text-left transition cursor-pointer"
+                        >
+                          {!myLeagueQuery.data.calibration.calibrated ? (
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-semibold text-amber-200">
+                                League Calibration: {myLeagueQuery.data.calibration.placementGamesPlayed}/
+                                {myLeagueQuery.data.calibration.placementGamesRequired} •{" "}
+                                {myLeagueQuery.data.calibration.leagueRating} LR
+                              </span>
+                              <span className="font-bold text-amber-300">
+                                {myLeagueQuery.data.calibration.remainingGames} left →
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-semibold text-emerald-300">
+                                {myLeagueQuery.data.currentTier?.name ?? "League"} •{" "}
+                                {myLeagueQuery.data.summary?.lp ?? 0} LP •{" "}
+                                {myLeagueQuery.data.calibration.leagueRating} LR
+                              </span>
+                              <span className="font-bold text-cyan-300">Standings →</span>
+                            </div>
+                          )}
+                        </button>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/games/${snapshot.gameId}`)}
+                          className="py-2.5 px-3 rounded-xl bg-[#00bcd4] hover:bg-[#22d3ee] text-zinc-950 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>Analyze</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => navigate("/play", { state: location.state })}
+                          className="py-2.5 px-3 rounded-xl border border-zinc-800 bg-[#0c101a] hover:bg-zinc-900 text-xs font-semibold text-zinc-200 cursor-pointer transition"
+                        >
+                          New Match
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

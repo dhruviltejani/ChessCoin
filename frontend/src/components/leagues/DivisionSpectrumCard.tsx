@@ -13,15 +13,42 @@ interface DivisionSpectrumCardProps {
 }
 
 /**
- * Horizontal Division Cutoff Dynamic Spectrum card built with shadcn Card and Tooltip.
+ * Dynamic Division Cutoff Spectrum adapting to any of the 6 league tiers and cohort sizes.
  */
 export const DivisionSpectrumCard: React.FC<DivisionSpectrumCardProps> = ({
   summary,
 }) => {
-  // Position inside the 75%–100% Diamond promotion zone corresponding to Rank #18 / 842 LP
-  const youPercent = 82;
-  const relegationTickPercent = 25;
-  const promotionTickPercent = 75;
+  const isBronze = summary.tierId === "bronze";
+  const isGrandmaster = summary.tierId === "grandmaster";
+  const hasRelegation = !isBronze && summary.totalPlayers >= 4;
+
+  const relegationTickPercent = hasRelegation ? 25 : 0;
+  const promotionTickPercent = isGrandmaster ? 85 : 75;
+
+  // Map rank (1 = rightmost 95%, totalPlayers = leftmost 6%) smoothly across the spectrum
+  const youPercent =
+    summary.totalPlayers <= 1
+      ? 88
+      : Math.min(
+          95,
+          Math.max(
+            6,
+            Math.round(
+              95 - ((summary.rank - 1) / Math.max(1, summary.totalPlayers - 1)) * 89
+            )
+          )
+        );
+
+  const promotionZoneLabel = isGrandmaster
+    ? "GM Apex Crown Zone"
+    : `${summary.nextTierName?.replace(" League", "") ?? "Next"} Tier Promotion`;
+
+  const retentionZoneLabel = `${summary.leagueName.replace(" League", "")} Retention Zone`;
+  const relegationZoneLabel = hasRelegation
+    ? `${summary.previousTierName?.replace(" League", "") ?? "Lower"} Tier Relegation`
+    : "Entry Floor (No Relegation)";
+
+  const lpDiff = summary.lp - summary.promotionCutoffLp;
 
   return (
     <Card className="rounded-2xl border border-zinc-800/80 bg-[#0c101a]/95 py-0 ring-0 shadow-lg">
@@ -52,8 +79,9 @@ export const DivisionSpectrumCard: React.FC<DivisionSpectrumCardProps> = ({
                 </TooltipTrigger>
                 <TooltipContent>
                   <span>
-                    +{summary.lp - summary.promotionCutoffLp} LP above Diamond promotion
-                    cutoff
+                    {lpDiff >= 0
+                      ? `+${lpDiff} LP above promotion cutoff`
+                      : `${Math.abs(lpDiff)} LP below promotion cutoff`}
                   </span>
                 </TooltipContent>
               </Tooltip>
@@ -63,27 +91,28 @@ export const DivisionSpectrumCard: React.FC<DivisionSpectrumCardProps> = ({
             <div
               className="relative h-3 w-full rounded-full"
               style={{
-                background:
-                  "linear-gradient(90deg, #9a6565 0%, #c81e2b 12%, #4a1c24 23%, #1e2433 27%, #1c3a44 55%, #165e53 74%, #10b981 80%, #34d399 92%, #6ee7b7 100%)",
+                background: hasRelegation
+                  ? "linear-gradient(90deg, #9a6565 0%, #c81e2b 12%, #4a1c24 23%, #1e2433 27%, #1c3a44 55%, #165e53 74%, #10b981 80%, #34d399 92%, #6ee7b7 100%)"
+                  : "linear-gradient(90deg, #1e2433 0%, #1c3a44 45%, #165e53 74%, #10b981 82%, #34d399 92%, #6ee7b7 100%)",
               }}
             >
-              {/* Relegation #75 Tick */}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <div
-                    className="absolute -top-1.5 h-5.5 w-[1.5px] -translate-x-1/2 cursor-default bg-rose-400/90"
-                    style={{ left: `${relegationTickPercent}%` }}
-                  />
-                </TooltipTrigger>
-                <TooltipContent>
-                  <span>
-                    Rank #{summary.relegationCutoffRank} Cutoff: {summary.relegationCutoffLp}{" "}
-                    LP minimum to stay in Gold
-                  </span>
-                </TooltipContent>
-              </Tooltip>
+              {hasRelegation && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <div
+                      className="absolute -top-1.5 h-5.5 w-[1.5px] -translate-x-1/2 cursor-default bg-rose-400/90"
+                      style={{ left: `${relegationTickPercent}%` }}
+                    />
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    <span>
+                      Rank #{summary.relegationCutoffRank} Cutoff:{" "}
+                      {summary.relegationCutoffLp} LP minimum to stay safe
+                    </span>
+                  </TooltipContent>
+                </Tooltip>
+              )}
 
-              {/* Promotion #25 Tick */}
               <Tooltip>
                 <TooltipTrigger asChild>
                   <div
@@ -93,8 +122,9 @@ export const DivisionSpectrumCard: React.FC<DivisionSpectrumCardProps> = ({
                 </TooltipTrigger>
                 <TooltipContent>
                   <span>
-                    Rank #{summary.promotionCutoffRank} Cutoff: {summary.promotionCutoffLp}{" "}
-                    LP required for Diamond promotion
+                    {isGrandmaster
+                      ? `Top 3 Crown Cutoff: ${summary.promotionCutoffLp} LP`
+                      : `Rank #${summary.promotionCutoffRank} Cutoff: ${summary.promotionCutoffLp} LP required to promote`}
                   </span>
                 </TooltipContent>
               </Tooltip>
@@ -109,26 +139,36 @@ export const DivisionSpectrumCard: React.FC<DivisionSpectrumCardProps> = ({
 
             {/* Tick Labels directly under the spectrum */}
             <div className="relative mt-2.5 hidden h-5 sm:block">
-              <span
-                className="absolute -translate-x-1/2 whitespace-nowrap text-[11px] font-medium text-rose-400"
-                style={{ left: `${relegationTickPercent}%` }}
-              >
-                Relegation #{summary.relegationCutoffRank} ({summary.relegationCutoffLp} LP)
-              </span>
+              {hasRelegation && (
+                <span
+                  className="absolute -translate-x-1/2 whitespace-nowrap text-[11px] font-medium text-rose-400"
+                  style={{ left: `${relegationTickPercent}%` }}
+                >
+                  Relegation #{summary.relegationCutoffRank} ({summary.relegationCutoffLp} LP)
+                </span>
+              )}
               <span
                 className="absolute -translate-x-1/2 whitespace-nowrap text-[11px] font-medium text-emerald-400"
                 style={{ left: `${promotionTickPercent}%` }}
               >
-                Cutoff #{summary.promotionCutoffRank} ({summary.promotionCutoffLp} LP)
+                {isGrandmaster
+                  ? `Crown #3 (${summary.promotionCutoffLp} LP)`
+                  : `Cutoff #${summary.promotionCutoffRank} (${summary.promotionCutoffLp} LP)`}
               </span>
             </div>
 
             <div className="mt-2.5 flex items-center justify-between text-[11px] font-medium sm:hidden">
-              <span className="text-rose-400">
-                Relegation #{summary.relegationCutoffRank} ({summary.relegationCutoffLp} LP)
-              </span>
+              {hasRelegation ? (
+                <span className="text-rose-400">
+                  Relegation #{summary.relegationCutoffRank} ({summary.relegationCutoffLp} LP)
+                </span>
+              ) : (
+                <span className="text-zinc-400">No Relegation</span>
+              )}
               <span className="text-emerald-400">
-                Cutoff #{summary.promotionCutoffRank} ({summary.promotionCutoffLp} LP)
+                {isGrandmaster
+                  ? `Crown #3 (${summary.promotionCutoffLp} LP)`
+                  : `Cutoff #${summary.promotionCutoffRank} (${summary.promotionCutoffLp} LP)`}
               </span>
             </div>
           </div>
@@ -137,30 +177,39 @@ export const DivisionSpectrumCard: React.FC<DivisionSpectrumCardProps> = ({
         {/* Bottom 3 Zone Summaries */}
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
           <div className="text-left">
-            <div className="text-xs font-semibold text-rose-400">
-              Silver Tier Relegation
+            <div
+              className={`text-xs font-semibold ${
+                hasRelegation ? "text-rose-400" : "text-zinc-300"
+              }`}
+            >
+              {relegationZoneLabel}
             </div>
             <div className="mt-0.5 text-[11px] text-zinc-400">
-              Rank #76 – #100 (&lt; {summary.relegationCutoffLp} LP)
+              {hasRelegation
+                ? `Rank #${summary.relegationCutoffRank + 1} – #${summary.totalPlayers}`
+                : "Protected entry tier"}
             </div>
           </div>
 
           <div className="text-left sm:text-center">
             <div className="text-xs font-semibold text-cyan-300">
-              Gold Retention Zone
+              {retentionZoneLabel}
             </div>
             <div className="mt-0.5 text-[11px] text-zinc-400">
-              Rank #26 – #75 ({summary.relegationCutoffLp} – {summary.promotionCutoffLp - 1}{" "}
-              LP)
+              {isGrandmaster
+                ? `Rank #4 – #${summary.relegationCutoffRank}`
+                : `Rank #${summary.promotionCutoffRank + 1} – #${summary.relegationCutoffRank}`}
             </div>
           </div>
 
           <div className="text-left sm:text-right">
             <div className="text-xs font-semibold text-emerald-400">
-              Diamond Tier Promotion
+              {promotionZoneLabel}
             </div>
             <div className="mt-0.5 text-[11px] text-zinc-400">
-              Rank #1 – #25 (&gt; {summary.promotionCutoffLp} LP)
+              {isGrandmaster
+                ? "Rank #1 – #3 (Season Crown)"
+                : `Rank #1 – #${summary.promotionCutoffRank} (${summary.promotionCutoffLp}+ LP)`}
             </div>
           </div>
         </div>

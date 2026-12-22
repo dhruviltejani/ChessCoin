@@ -23,6 +23,9 @@ export const queryKeys = {
   tournamentRefundPreview: (tournamentId: string) =>
     ["tournamentRefundPreview", tournamentId] as const,
   myRatings: (userId: string) => ["myRatings", userId] as const,
+  myLeague: (userId: string) => ["myLeague", userId] as const,
+  leagueDivisions: () => ["leagueDivisions"] as const,
+  leagueTierStandings: (tierId: string) => ["leagueTierStandings", tierId] as const,
   activePvpGame: (userId: string) => ["activePvpGame", userId] as const,
   livePvpGame: (gameId: string) => ["livePvpGame", gameId] as const,
   gameDetail: (gameId: string) => ["gameDetail", gameId] as const,

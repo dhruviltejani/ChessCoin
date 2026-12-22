@@ -86,6 +86,7 @@ export const enqueueMatchmakingRest = async (
     } else if (result.status === "queued") {
       void broadcastToUser(userId, "queue_joined", {
         ticketId: result.ticket.ticketId,
+        mode: result.ticket.mode,
         timeControl: result.ticket.timeControl,
         timeClass: result.ticket.timeClass,
         rated: result.ticket.rated,
