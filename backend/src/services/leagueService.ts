@@ -49,7 +49,22 @@ export interface LeagueCalibrationStatus {
   calibratedAt: string | null;
   assignedTierId: LeagueTierId | null;
   peakTierId: LeagueTierId | null;
+  wins: number;
+  losses: number;
+  draws: number;
+  winStreak: number;
   message: string;
+}
+
+export interface LeagueCareerStatsDto {
+  wins: number;
+  losses: number;
+  draws: number;
+  matchesPlayed: number;
+  totalLp: number;
+  winStreak: number;
+  bestWinStreak: number;
+  leagueRating: number;
 }
 
 export interface LeagueStandingRowDto {
@@ -111,6 +126,7 @@ export interface LeagueDivisionDto extends LeagueTierDefinition {
 
 export interface PlayerLeagueOverviewResponse {
   calibration: LeagueCalibrationStatus;
+  careerStats: LeagueCareerStatsDto;
   season: {
     id: string;
     seasonNumber: number;
@@ -145,6 +161,13 @@ interface ProfileRow {
   calibrated_lr: number | null;
   calibrated_at: Date | null;
   peak_tier_id: LeagueTierId | null;
+  wins: number;
+  losses: number;
+  draws: number;
+  matches_played: number;
+  total_lp: number;
+  win_streak: number;
+  best_win_streak: number;
 }
 
 interface MembershipRow {
@@ -356,14 +379,19 @@ async function ensureActiveSeason(client: pg.PoolClient): Promise<SeasonRow> {
  * Ensure a user has a locked `player_league_profiles` row initialized with
  * League Rating (LR) = 1000, RD = 220, and calibrated = false.
  */
+const PROFILE_COLUMNS = `
+  user_id, tier_id, calibrated, league_rating, rating_deviation,
+  placement_games_required, placement_games_played,
+  calibrated_lr, calibrated_at, peak_tier_id,
+  wins, losses, draws, matches_played, total_lp, win_streak, best_win_streak
+`;
+
 async function ensurePlayerLeagueProfile(
   client: pg.PoolClient,
   userId: string
 ): Promise<ProfileRow> {
   const existingRes = await client.query<ProfileRow>(
-    `SELECT user_id, tier_id, calibrated, league_rating, rating_deviation,
-            placement_games_required, placement_games_played,
-            calibrated_lr, calibrated_at, peak_tier_id
+    `SELECT ${PROFILE_COLUMNS}
      FROM player_league_profiles
      WHERE user_id = $1
      FOR UPDATE`,
@@ -377,16 +405,15 @@ async function ensurePlayerLeagueProfile(
   await client.query(
     `INSERT INTO player_league_profiles (
       user_id, tier_id, calibrated, league_rating, rating_deviation,
-      placement_games_required, placement_games_played
-    ) VALUES ($1, NULL, false, $2, $3, $4, 0)
+      placement_games_required, placement_games_played,
+      wins, losses, draws, matches_played, total_lp, win_streak, best_win_streak
+    ) VALUES ($1, NULL, false, $2, $3, $4, 0, 0, 0, 0, 0, 0, 0, 0)
     ON CONFLICT (user_id) DO NOTHING`,
     [userId, DEFAULT_LEAGUE_RATING, DEFAULT_LEAGUE_RD, PLACEMENT_GAMES_REQUIRED]
   );
 
   const lockedRes = await client.query<ProfileRow>(
-    `SELECT user_id, tier_id, calibrated, league_rating, rating_deviation,
-            placement_games_required, placement_games_played,
-            calibrated_lr, calibrated_at, peak_tier_id
+    `SELECT ${PROFILE_COLUMNS}
      FROM player_league_profiles
      WHERE user_id = $1
      FOR UPDATE`,
@@ -661,6 +688,12 @@ export async function finalizeLeagueMatchInTransaction(
     );
     if (alreadyRecorded.rows.length > 0) return;
 
+    const winInc = outcome === "win" ? 1 : 0;
+    const lossInc = outcome === "loss" ? 1 : 0;
+    const drawInc = outcome === "draw" ? 1 : 0;
+    const nextProfileWinStreak = outcome === "win" ? Number(profile.win_streak) + 1 : 0;
+    const nextBestWinStreak = Math.max(Number(profile.best_win_streak), nextProfileWinStreak);
+
     // Stage 1: Calibration (first 5 League matches)
     if (!profile.calibrated) {
       const nextPlayed = profile.placement_games_played + 1;
@@ -697,9 +730,26 @@ export async function finalizeLeagueMatchInTransaction(
                placement_games_played = $5,
                calibrated_lr = $3,
                calibrated_at = CURRENT_TIMESTAMP,
+               wins = wins + $6,
+               losses = losses + $7,
+               draws = draws + $8,
+               matches_played = matches_played + 1,
+               win_streak = $9,
+               best_win_streak = GREATEST(best_win_streak, $10),
                updated_at = CURRENT_TIMESTAMP
            WHERE user_id = $1`,
-          [profile.user_id, initialTier, lrCalc.newRating, lrCalc.newRd, nextPlayed]
+          [
+            profile.user_id,
+            initialTier,
+            lrCalc.newRating,
+            lrCalc.newRd,
+            nextPlayed,
+            winInc,
+            lossInc,
+            drawInc,
+            nextProfileWinStreak,
+            nextBestWinStreak,
+          ]
         );
 
         await ensureCohortMembership(
@@ -715,28 +765,33 @@ export async function finalizeLeagueMatchInTransaction(
            SET league_rating = $2,
                rating_deviation = $3,
                placement_games_played = $4,
+               wins = wins + $5,
+               losses = losses + $6,
+               draws = draws + $7,
+               matches_played = matches_played + 1,
+               win_streak = $8,
+               best_win_streak = GREATEST(best_win_streak, $9),
                updated_at = CURRENT_TIMESTAMP
            WHERE user_id = $1`,
-          [profile.user_id, lrCalc.newRating, lrCalc.newRd, nextPlayed]
+          [
+            profile.user_id,
+            lrCalc.newRating,
+            lrCalc.newRd,
+            nextPlayed,
+            winInc,
+            lossInc,
+            drawInc,
+            nextProfileWinStreak,
+            nextBestWinStreak,
+          ]
         );
       }
       return;
     }
 
-    // Stage 2: Calibrated — update dedicated LR + Weekly Cohort LP
-    await client.query(
-      `UPDATE player_league_profiles
-       SET league_rating = $2,
-           rating_deviation = $3,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE user_id = $1`,
-      [profile.user_id, lrCalc.newRating, lrCalc.newRd]
-    );
-
+    // Stage 2: Calibrated — update dedicated LR + Weekly Cohort LP + Career W/L/D
     const tierId: LeagueTierId = profile.tier_id ?? "bronze";
-    if (!isCheckmate && input.plyCount < MIN_LEAGUE_MATCH_PLY_COUNT) {
-      return;
-    }
+    const tooShortForLp = !isCheckmate && input.plyCount < MIN_LEAGUE_MATCH_PLY_COUNT;
 
     const membership = await ensureCohortMembership(
       client,
@@ -759,20 +814,25 @@ export async function finalizeLeagueMatchInTransaction(
     const sameOpponentGames = Number(rematchRes.rows[0]?.count ?? 0);
     const rematchCapped = sameOpponentGames >= MAX_SAME_OPPONENT_GAMES_PER_SEASON;
 
-    const nextWinStreak = outcome === "win" ? membership.win_streak + 1 : 0;
-    const lpCalc = rematchCapped
-      ? { lpDelta: 0, lpAfter: membership.lp, capped: true }
-      : calculateMatchLpDelta({
-          tierId,
-          timeClass: input.timeClass,
-          outcome,
-          termination: input.termination,
-          playerLr: lrCalc.newRating,
-          opponentLr: opponentOldLr,
-          currentLp: membership.lp,
-          nextWinStreak,
-          eligibleGamesSoFar: membership.eligible_games,
-        });
+    const nextWinStreak = tooShortForLp
+      ? membership.win_streak
+      : outcome === "win"
+        ? membership.win_streak + 1
+        : 0;
+    const lpCalc =
+      rematchCapped || tooShortForLp
+        ? { lpDelta: 0, lpAfter: membership.lp, capped: true }
+        : calculateMatchLpDelta({
+            tierId,
+            timeClass: input.timeClass,
+            outcome,
+            termination: input.termination,
+            playerLr: lrCalc.newRating,
+            opponentLr: opponentOldLr,
+            currentLp: membership.lp,
+            nextWinStreak,
+            eligibleGamesSoFar: membership.eligible_games,
+          });
 
     await client.query(
       `INSERT INTO league_lp_ledger (
@@ -797,6 +857,32 @@ export async function finalizeLeagueMatchInTransaction(
     );
 
     await client.query(
+      `UPDATE player_league_profiles
+       SET league_rating = $2,
+           rating_deviation = $3,
+           wins = wins + $4,
+           losses = losses + $5,
+           draws = draws + $6,
+           matches_played = matches_played + 1,
+           total_lp = GREATEST(0, total_lp + $7),
+           win_streak = $8,
+           best_win_streak = GREATEST(best_win_streak, $9),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE user_id = $1`,
+      [
+        profile.user_id,
+        lrCalc.newRating,
+        lrCalc.newRd,
+        winInc,
+        lossInc,
+        drawInc,
+        lpCalc.lpDelta,
+        nextProfileWinStreak,
+        nextBestWinStreak,
+      ]
+    );
+
+    await client.query(
       `UPDATE league_memberships
        SET lp = $2,
            wins = wins + $3,
@@ -810,9 +896,9 @@ export async function finalizeLeagueMatchInTransaction(
       [
         membership.id,
         lpCalc.lpAfter,
-        outcome === "win" ? 1 : 0,
-        outcome === "loss" ? 1 : 0,
-        outcome === "draw" ? 1 : 0,
+        winInc,
+        lossInc,
+        drawInc,
         lpCalc.capped ? 0 : 1,
         nextWinStreak,
         lrCalc.newRating,
@@ -1073,9 +1159,24 @@ export async function getPlayerLeagueOverview(
     calibratedAt: profile.calibrated_at ? new Date(profile.calibrated_at).toISOString() : null,
     assignedTierId: profile.tier_id,
     peakTierId: profile.peak_tier_id,
+    wins: Number(profile.wins ?? 0),
+    losses: Number(profile.losses ?? 0),
+    draws: Number(profile.draws ?? 0),
+    winStreak: Number(profile.win_streak ?? 0),
     message: profile.calibrated
       ? `Calibrated at ${profile.calibrated_lr ?? profile.league_rating} LR in ${currentTier?.name ?? "Bronze League"}`
       : `Play ${profile.placement_games_required} rated games to calibrate your league`,
+  };
+
+  const careerStats: LeagueCareerStatsDto = {
+    wins: Number(profile.wins ?? 0),
+    losses: Number(profile.losses ?? 0),
+    draws: Number(profile.draws ?? 0),
+    matchesPlayed: Number(profile.matches_played ?? 0),
+    totalLp: Number(profile.total_lp ?? 0),
+    winStreak: Number(profile.win_streak ?? 0),
+    bestWinStreak: Number(profile.best_win_streak ?? 0),
+    leagueRating: Number(profile.league_rating),
   };
 
   let standings: LeagueStandingRowDto[] = [];
@@ -1131,6 +1232,7 @@ export async function getPlayerLeagueOverview(
 
   return {
     calibration,
+    careerStats,
     season: {
       id: season.id,
       seasonNumber: season.season_number,
