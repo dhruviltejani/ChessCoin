@@ -43,6 +43,7 @@ export interface LeagueCalibrationStatus {
   placementGamesRequired: number;
   remainingGames: number;
   leagueRating: number;
+  startingLeagueRating: number;
   ratingDeviation: number;
   calibratedLr: number | null;
   calibratedAt: string | null;
@@ -960,6 +961,37 @@ function buildDivisionsList(
   }));
 }
 
+function resolveCohortCutoffMetrics(
+  tier: LeagueTierDefinition,
+  standings: LeagueStandingRowDto[]
+) {
+  const totalPlayers = standings.length;
+  const { promotionCutoffRank: rulePromoRank, relegationCutoffRank } =
+    resolveDynamicCutoffSlots(totalPlayers, tier);
+  const promotionCutoffRank =
+    tier.id === "grandmaster"
+      ? totalPlayers > 0
+        ? Math.min(3, totalPlayers)
+        : 0
+      : rulePromoRank;
+
+  const promoCutoffRow =
+    promotionCutoffRank > 0
+      ? standings[Math.min(totalPlayers - 1, promotionCutoffRank - 1)]
+      : undefined;
+  const relegationCutoffRow =
+    tier.relegationSlots > 0 && totalPlayers >= 4
+      ? standings[Math.min(totalPlayers - 1, relegationCutoffRank - 1)]
+      : undefined;
+
+  return {
+    promotionCutoffRank,
+    relegationCutoffRank,
+    promotionCutoffLp: promoCutoffRow?.lp ?? 0,
+    relegationCutoffLp: relegationCutoffRow?.lp ?? 0,
+  };
+}
+
 /**
  * Load the authenticated player's calibration status, dedicated League Rating (LR),
  * active season summary KPIs, cohort standings, and all 6 division tiers.
@@ -1035,6 +1067,7 @@ export async function getPlayerLeagueOverview(
     placementGamesRequired: profile.placement_games_required,
     remainingGames,
     leagueRating: profile.league_rating,
+    startingLeagueRating: DEFAULT_LEAGUE_RATING,
     ratingDeviation: profile.rating_deviation,
     calibratedLr: profile.calibrated_lr,
     calibratedAt: profile.calibrated_at ? new Date(profile.calibrated_at).toISOString() : null,
@@ -1053,19 +1086,12 @@ export async function getPlayerLeagueOverview(
     const totalPlayers = standings.length;
     const youRow = standings.find((r) => r.isYou);
     const rank = youRow?.rank ?? 1;
-    const { promotionCutoffRank, relegationCutoffRank } = resolveDynamicCutoffSlots(
-      totalPlayers,
-      currentTier
-    );
-
-    const promoCutoffRow =
-      promotionCutoffRank > 0
-        ? standings[Math.min(totalPlayers - 1, promotionCutoffRank - 1)]
-        : undefined;
-    const relegationCutoffRow =
-      currentTier.relegationSlots > 0 && totalPlayers >= 4
-        ? standings[Math.min(totalPlayers - 1, relegationCutoffRank - 1)]
-        : undefined;
+    const {
+      promotionCutoffRank,
+      relegationCutoffRank,
+      promotionCutoffLp,
+      relegationCutoffLp,
+    } = resolveCohortCutoffMetrics(currentTier, standings);
 
     const nextTier = getNextLeagueTier(currentTier.id);
     const prevTier = getPreviousLeagueTier(currentTier.id);
@@ -1083,8 +1109,8 @@ export async function getPlayerLeagueOverview(
       topPercentile: Math.max(1, Math.round((rank / Math.max(1, totalPlayers)) * 100)),
       promotionCutoffRank,
       relegationCutoffRank,
-      promotionCutoffLp: promoCutoffRow?.lp ?? 0,
-      relegationCutoffLp: relegationCutoffRow?.lp ?? 0,
+      promotionCutoffLp,
+      relegationCutoffLp,
       lp: membership.lp,
       lpToday: youRow?.dailyDelta ?? 0,
       weeklyMatches: membership.eligible_games,
@@ -1152,6 +1178,10 @@ export async function getLeagueDivisionsOverview(viewerUserId?: string) {
       startsAt: new Date(season.starts_at).toISOString(),
       endsAt: new Date(season.ends_at).toISOString(),
     },
+    calibrationDefaults: {
+      placementGamesRequired: PLACEMENT_GAMES_REQUIRED,
+      startingLeagueRating: DEFAULT_LEAGUE_RATING,
+    },
     divisions: buildDivisionsList(currentTierId, counts),
   };
 }
@@ -1166,6 +1196,10 @@ export async function getLeagueTierStandings(
   tier: LeagueTierDefinition;
   season: { id: string; seasonNumber: number; label: string; startsAt: string; endsAt: string };
   cohortName: string;
+  promotionCutoffRank: number;
+  relegationCutoffRank: number;
+  promotionCutoffLp: number;
+  relegationCutoffLp: number;
   standings: LeagueStandingRowDto[];
 }> {
   if (!isLeagueTierId(tierIdRaw)) {
@@ -1225,6 +1259,7 @@ export async function getLeagueTierStandings(
   const standings = targetCohort
     ? await fetchCohortStandingsRows(targetCohort.id, tier, viewerUserId)
     : [];
+  const cutoffs = resolveCohortCutoffMetrics(tier, standings);
 
   return {
     tier,
@@ -1236,6 +1271,7 @@ export async function getLeagueTierStandings(
       endsAt: new Date(season.ends_at).toISOString(),
     },
     cohortName: toLeaderboardDisplayName(targetCohort?.cohort_name),
+    ...cutoffs,
     standings,
   };
 }
