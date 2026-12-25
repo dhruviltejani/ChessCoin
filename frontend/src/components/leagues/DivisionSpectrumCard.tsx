@@ -49,6 +49,9 @@ export const DivisionSpectrumCard: React.FC<DivisionSpectrumCardProps> = ({
     : "Entry Floor (No Demotion)";
 
   const lpDiff = summary.lp - summary.promotionCutoffLp;
+  const targetPromoRank = isGrandmaster
+    ? Math.max(1, summary.promotionCutoffRank || Math.min(3, summary.totalPlayers))
+    : Math.max(1, summary.promotionCutoffRank);
 
   return (
     <Card className="rounded-2xl border border-zinc-800/80 bg-[#0c101a]/95 py-0 ring-0 shadow-lg">
@@ -123,7 +126,7 @@ export const DivisionSpectrumCard: React.FC<DivisionSpectrumCardProps> = ({
                 <TooltipContent>
                   <span>
                     {isGrandmaster
-                      ? `Top 3 Crown Cutoff: ${summary.promotionCutoffLp} LP`
+                      ? `Top ${targetPromoRank} Crown Cutoff: ${summary.promotionCutoffLp} LP`
                       : `Rank #${summary.promotionCutoffRank} Cutoff: ${summary.promotionCutoffLp} LP required to promote`}
                   </span>
                 </TooltipContent>
@@ -152,7 +155,7 @@ export const DivisionSpectrumCard: React.FC<DivisionSpectrumCardProps> = ({
                 style={{ left: `${promotionTickPercent}%` }}
               >
                 {isGrandmaster
-                  ? `Crown #3 (${summary.promotionCutoffLp} LP)`
+                  ? `Crown #${targetPromoRank} (${summary.promotionCutoffLp} LP)`
                   : `Cutoff #${summary.promotionCutoffRank} (${summary.promotionCutoffLp} LP)`}
               </span>
             </div>
@@ -167,7 +170,7 @@ export const DivisionSpectrumCard: React.FC<DivisionSpectrumCardProps> = ({
               )}
               <span className="text-emerald-400">
                 {isGrandmaster
-                  ? `Crown #3 (${summary.promotionCutoffLp} LP)`
+                  ? `Crown #${targetPromoRank} (${summary.promotionCutoffLp} LP)`
                   : `Cutoff #${summary.promotionCutoffRank} (${summary.promotionCutoffLp} LP)`}
               </span>
             </div>

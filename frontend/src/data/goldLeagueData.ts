@@ -63,6 +63,8 @@ export interface LeagueDivisionTier {
   badgeLabel: string;
   lpRange: string;
   lrBracket: string;
+  minSeedLr?: number;
+  maxSeedLr?: number | null;
   cohortSize: number;
   promotionSlots: number;
   promotionRule: string;
@@ -82,6 +84,8 @@ export const LEAGUE_DIVISIONS: LeagueDivisionTier[] = [
     badgeLabel: "GM APEX",
     lpRange: "Apex Leaderboard",
     lrBracket: "1,700+ LR",
+    minSeedLr: 1700,
+    maxSeedLr: null,
     cohortSize: 50,
     promotionSlots: 0,
     promotionRule: "Top 3 earn Season ChessCoin Crown",
@@ -97,6 +101,8 @@ export const LEAGUE_DIVISIONS: LeagueDivisionTier[] = [
     badgeLabel: "MASTER",
     lpRange: "Weekly Leaderboard",
     lrBracket: "1,450 – 1,699 LR",
+    minSeedLr: 1450,
+    maxSeedLr: 1699,
     cohortSize: 50,
     promotionSlots: 10,
     promotionRule: "Top 10 promote to Grandmaster (1,650+ LR)",
@@ -112,6 +118,8 @@ export const LEAGUE_DIVISIONS: LeagueDivisionTier[] = [
     badgeLabel: "DIAMOND",
     lpRange: "Weekly Leaderboard",
     lrBracket: "1,250 – 1,449 LR",
+    minSeedLr: 1250,
+    maxSeedLr: 1449,
     cohortSize: 100,
     promotionSlots: 15,
     promotionRule: "Top 15 promote to Master (1,400+ LR)",
@@ -127,6 +135,8 @@ export const LEAGUE_DIVISIONS: LeagueDivisionTier[] = [
     badgeLabel: "GOLD",
     lpRange: "Weekly Leaderboard",
     lrBracket: "1,100 – 1,249 LR",
+    minSeedLr: 1100,
+    maxSeedLr: 1249,
     cohortSize: 100,
     promotionSlots: 25,
     promotionRule: "Top 25 promote to Diamond",
@@ -142,6 +152,8 @@ export const LEAGUE_DIVISIONS: LeagueDivisionTier[] = [
     badgeLabel: "SILVER",
     lpRange: "Weekly Leaderboard",
     lrBracket: "950 – 1,099 LR",
+    minSeedLr: 950,
+    maxSeedLr: 1099,
     cohortSize: 100,
     promotionSlots: 25,
     promotionRule: "Top 25 promote to Gold",
@@ -157,6 +169,8 @@ export const LEAGUE_DIVISIONS: LeagueDivisionTier[] = [
     badgeLabel: "BRONZE",
     lpRange: "Entry Tier",
     lrBracket: "Below 950 LR",
+    minSeedLr: 0,
+    maxSeedLr: 949,
     cohortSize: 100,
     promotionSlots: 30,
     promotionRule: "Top 30 promote to Silver",
@@ -183,6 +197,8 @@ export function mapApiDivisionsToUi(
       badgeLabel: d.badgeLabel,
       lpRange: d.id === "grandmaster" ? "Apex Leaderboard" : d.id === "bronze" ? "Entry Tier" : "Weekly Leaderboard",
       lrBracket: d.lrBracketLabel,
+      minSeedLr: d.minSeedLr,
+      maxSeedLr: d.maxSeedLr,
       cohortSize: d.cohortSize,
       promotionSlots: d.promotionSlots,
       promotionRule: d.promotionRule,
