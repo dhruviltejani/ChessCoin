@@ -312,8 +312,9 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
                   <ItemTitle className="w-full truncate text-sm font-bold text-white">
                     {summary.leagueName}
                   </ItemTitle>
-                  <ItemDescription className="truncate text-[11px] text-zinc-300/85">
-                    {formatWeeklyLeaderboardName(summary.cohortName)}
+                  <ItemDescription className="truncate text-[11px] text-zinc-300/85 tabular-nums">
+                    {formatWeeklyLeaderboardName(summary.cohortName)} •{" "}
+                    {summary.leagueRating.toLocaleString("en-US")} LR
                   </ItemDescription>
                 </ItemContent>
               </div>
@@ -331,8 +332,17 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
 
             {/* 2x2 KPI Mini Cards */}
             {(() => {
-              const totalGames = summary.wins + summary.losses + summary.draws;
-              const winPct = totalGames > 0 ? (summary.wins / totalGames) * 100 : 0;
+              const displayWins = careerStats?.wins ?? summary.wins;
+              const displayLosses = careerStats?.losses ?? summary.losses;
+              const displayDraws = careerStats?.draws ?? summary.draws;
+              const displayGamesTotal =
+                careerStats?.matchesPlayed ??
+                displayWins + displayLosses + displayDraws;
+              const displayStreak = careerStats?.winStreak ?? summary.winStreak;
+              const winPct =
+                displayGamesTotal > 0
+                  ? (displayWins / displayGamesTotal) * 100
+                  : 0;
               const targetRank = Math.max(1, promoCutoffRank);
               const inTargetZone = summary.rank <= targetRank;
               const lpGap = summary.promotionCutoffLp - summary.lp;
@@ -358,18 +368,18 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
                     />
                     <SidebarKpiTile
                       label="Match Record"
-                      value={`${summary.wins}W • ${summary.losses}L • ${summary.draws}D`}
+                      value={`${displayWins}W • ${displayLosses}L • ${displayDraws}D`}
                       valueClassName="text-base"
-                      subtext={`${summary.weeklyMatches} ${
-                        summary.weeklyMatches === 1 ? "Game" : "Games"
+                      subtext={`${displayGamesTotal} ${
+                        displayGamesTotal === 1 ? "Game" : "Games"
                       } Total`}
                     />
                     <SidebarKpiTile
                       label="Win Rate"
                       value={`${winPct.toFixed(1)}%`}
                       valueClassName="text-emerald-400"
-                      subtext={`Streak: ${summary.winStreak} ${
-                        summary.winStreak === 1 ? "Win" : "Wins"
+                      subtext={`Streak: ${displayStreak} ${
+                        displayStreak === 1 ? "Win" : "Wins"
                       }`}
                     />
                     <SidebarKpiTile
@@ -603,25 +613,6 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
                 </ItemGroup>
               )}
             </div>
-
-            {careerStats &&
-            (careerStats.matchesPlayed >
-              summary.wins + summary.losses + summary.draws ||
-              careerStats.totalLp !== summary.lp) ? (
-              <Card variant="stat" size="sm" className="py-2.5">
-                <CardContent className="flex flex-wrap items-center justify-between gap-2 px-3 text-[11px]">
-                  <span className="font-medium text-zinc-400">
-                    All-Time League
-                  </span>
-                  <span className="font-semibold text-zinc-200 tabular-nums">
-                    {careerStats.wins}W • {careerStats.losses}L •{" "}
-                    {careerStats.draws}D •{" "}
-                    {careerStats.totalLp.toLocaleString("en-US")} LP •{" "}
-                    {careerStats.leagueRating.toLocaleString("en-US")} LR
-                  </span>
-                </CardContent>
-              </Card>
-            ) : null}
 
             {/* Bottom Primary CTA */}
             {onPlayMatch ? (
