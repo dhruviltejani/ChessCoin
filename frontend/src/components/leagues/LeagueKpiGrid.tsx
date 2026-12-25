@@ -29,7 +29,9 @@ interface LeagueKpiGridProps {
  */
 export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
   const isGrandmaster = summary.tierId === "grandmaster";
-  const targetRank = isGrandmaster ? 3 : Math.max(1, summary.promotionCutoffRank);
+  const targetRank = isGrandmaster
+    ? Math.max(1, summary.promotionCutoffRank || Math.min(3, summary.totalPlayers))
+    : Math.max(1, summary.promotionCutoffRank);
   const inPromotionZone = summary.rank <= targetRank;
   const rankBuffer = Math.max(0, targetRank - summary.rank);
   const ranksNeeded = Math.max(0, summary.rank - targetRank);

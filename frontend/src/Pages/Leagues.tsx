@@ -81,12 +81,14 @@ export const LeaguesPage: React.FC = () => {
     queryFn: fetchMyLeague,
     enabled: isAuthenticated,
     staleTime: 15_000,
+    refetchOnMount: "always",
   });
 
   const divisionsQuery = useQuery({
     queryKey: queryKeys.leagueDivisions(),
     queryFn: fetchLeagueDivisions,
     enabled: !isAuthenticated,
+    refetchOnMount: "always",
   });
 
   const tierStandingsQuery = useQuery({
@@ -94,6 +96,7 @@ export const LeaguesPage: React.FC = () => {
     queryFn: () => fetchTierStandings(inspectedTierId!),
     enabled: viewMode === "inspect-tier" && Boolean(inspectedTierId),
     staleTime: 15_000,
+    refetchOnMount: "always",
   });
 
   const leagueData = myLeagueQuery.data ?? null;
@@ -350,11 +353,20 @@ export const LeaguesPage: React.FC = () => {
                     players={inspectedRows}
                     cohortName={tierStandingsQuery.data.cohortName}
                     tierId={tierStandingsQuery.data.tier.id}
-                    promotionCutoffRank={tierStandingsQuery.data.tier.promotionSlots}
-                    relegationCutoffRank={Math.max(
-                      1,
-                      inspectedRows.length - tierStandingsQuery.data.tier.relegationSlots
-                    )}
+                    promotionCutoffRank={
+                      tierStandingsQuery.data.promotionCutoffRank ??
+                      tierStandingsQuery.data.tier.promotionSlots
+                    }
+                    promotionCutoffLp={tierStandingsQuery.data.promotionCutoffLp}
+                    relegationCutoffRank={
+                      tierStandingsQuery.data.relegationCutoffRank ??
+                      Math.max(
+                        1,
+                        inspectedRows.length -
+                          tierStandingsQuery.data.tier.relegationSlots
+                      )
+                    }
+                    relegationCutoffLp={tierStandingsQuery.data.relegationCutoffLp}
                     currentUserAvatarUrl={avatarUrl}
                   />
                 </>
@@ -427,8 +439,11 @@ export const LeaguesPage: React.FC = () => {
                 <LeagueStatusSidebar
                   summary={uiSummary}
                   standings={uiStandings}
+                  divisions={divisions}
                   currentTier={currentUiTier}
                   calibration={leagueData?.calibration ?? null}
+                  careerStats={leagueData?.careerStats ?? null}
+                  calibrationDefaults={divisionsQuery.data?.calibrationDefaults ?? null}
                   seasonLabel={seasonInfo?.label}
                   isAuthenticated={isAuthenticated}
                   needsWeeklyMatchForLeaderboard={Boolean(

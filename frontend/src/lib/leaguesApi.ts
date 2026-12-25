@@ -29,12 +29,33 @@ export interface LeagueCalibrationStatus {
   placementGamesRequired: number;
   remainingGames: number;
   leagueRating: number;
+  startingLeagueRating?: number;
   ratingDeviation: number;
   calibratedLr: number | null;
   calibratedAt: string | null;
   assignedTierId: LeagueTierId | null;
   peakTierId: LeagueTierId | null;
+  wins?: number;
+  losses?: number;
+  draws?: number;
+  winStreak?: number;
   message: string;
+}
+
+export interface LeagueCareerStatsDto {
+  wins: number;
+  losses: number;
+  draws: number;
+  matchesPlayed: number;
+  totalLp: number;
+  winStreak: number;
+  bestWinStreak: number;
+  leagueRating: number;
+}
+
+export interface LeagueCalibrationDefaults {
+  placementGamesRequired: number;
+  startingLeagueRating: number;
 }
 
 export interface LeagueSeasonDto {
@@ -123,6 +144,7 @@ export interface LeagueSummaryDto {
 
 export interface PlayerLeagueOverviewResponse {
   calibration: LeagueCalibrationStatus;
+  careerStats?: LeagueCareerStatsDto;
   season: LeagueSeasonDto;
   currentTier: LeagueTierDefinition | null;
   needsWeeklyMatchForCohort: boolean;
@@ -135,6 +157,10 @@ export interface TierStandingsResponse {
   tier: LeagueTierDefinition;
   season: LeagueSeasonDto;
   cohortName: string;
+  promotionCutoffRank?: number;
+  relegationCutoffRank?: number;
+  promotionCutoffLp?: number;
+  relegationCutoffLp?: number;
   standings: LeagueStandingRowDto[];
 }
 
@@ -149,6 +175,7 @@ export async function fetchMyLeague(): Promise<PlayerLeagueOverviewResponse> {
 
 export async function fetchLeagueDivisions(): Promise<{
   season: LeagueSeasonDto;
+  calibrationDefaults?: LeagueCalibrationDefaults;
   divisions: LeagueDivisionDto[];
 }> {
   const res = await apiFetch("/api/v1/leagues/divisions");
@@ -158,6 +185,7 @@ export async function fetchLeagueDivisions(): Promise<{
   }
   return {
     season: data.season as LeagueSeasonDto,
+    calibrationDefaults: data.calibrationDefaults as LeagueCalibrationDefaults | undefined,
     divisions: data.divisions as LeagueDivisionDto[],
   };
 }

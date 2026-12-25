@@ -33,7 +33,11 @@ import type {
   LeagueDivisionTier,
   LeaguePlayerRow,
 } from "@/data/goldLeagueData";
-import type { LeagueCalibrationStatus } from "@/lib/leaguesApi";
+import type {
+  LeagueCalibrationDefaults,
+  LeagueCalibrationStatus,
+  LeagueCareerStatsDto,
+} from "@/lib/leaguesApi";
 import {
   formatWeeklyLeaderboardName,
   getLeagueTierTheme,
@@ -42,8 +46,11 @@ import {
 interface LeagueStatusSidebarProps {
   summary: GoldLeagueSummary | null;
   standings: LeaguePlayerRow[];
+  divisions?: LeagueDivisionTier[];
   currentTier?: LeagueDivisionTier | null;
   calibration?: LeagueCalibrationStatus | null;
+  careerStats?: LeagueCareerStatsDto | null;
+  calibrationDefaults?: LeagueCalibrationDefaults | null;
   seasonLabel?: string;
   isAuthenticated: boolean;
   needsWeeklyMatchForLeaderboard?: boolean;
@@ -53,33 +60,58 @@ interface LeagueStatusSidebarProps {
   onSignIn?: () => void;
 }
 
-const PLACEMENT_SEED_BANDS = [
-  {
-    name: "Bronze",
-    lr: "< 950 LR",
-    tone: "border-orange-500/30 bg-orange-500/10 text-orange-300",
-  },
-  {
-    name: "Silver",
-    lr: "950 – 1,099 LR",
-    tone: "border-slate-400/30 bg-slate-500/10 text-slate-200",
-  },
-  {
-    name: "Gold",
-    lr: "1,100 – 1,249 LR",
-    tone: "border-amber-500/35 bg-amber-500/10 text-amber-300",
-  },
-  {
-    name: "Diamond",
-    lr: "1,250+ LR",
-    tone: "border-cyan-500/35 bg-cyan-500/10 text-cyan-300",
-  },
-] as const;
-
 type PreviewEntry =
   | { kind: "row"; player: LeaguePlayerRow }
   | { kind: "ellipsis"; key: string }
   | { kind: "cutoff"; rank: number; lp: number; isGm: boolean };
+
+function computeThresholdProgressPercent(
+  summary: GoldLeagueSummary,
+  targetRank: number,
+  hasDemotion: boolean
+): number {
+  const inPromoZone = summary.rank <= targetRank;
+  const inDemotionZone =
+    hasDemotion && summary.rank > summary.relegationCutoffRank;
+
+  if (inPromoZone) {
+    if (summary.totalPlayers <= 1) {
+      return summary.weeklyMatches > 0 ? 88 : 80;
+    }
+    const promoRange = Math.max(1, targetRank - 1);
+    const promoProgress =
+      targetRank <= 1 ? 1 : (targetRank - summary.rank) / promoRange;
+    return Math.round(80 + promoProgress * 15);
+  }
+
+  if (inDemotionZone) {
+    const demoRange = Math.max(
+      1,
+      summary.totalPlayers - summary.relegationCutoffRank
+    );
+    const stepsBelow = summary.rank - summary.relegationCutoffRank;
+    const demoRatio = Math.min(1, stepsBelow / demoRange);
+    return Math.round(22 - demoRatio * 16);
+  }
+
+  const floorLp = hasDemotion ? summary.relegationCutoffLp : 0;
+  const ceilLp = summary.promotionCutoffLp;
+  if (ceilLp > floorLp) {
+    const lpRatio = Math.max(
+      0,
+      Math.min(1, (summary.lp - floorLp) / (ceilLp - floorLp))
+    );
+    return Math.round(28 + lpRatio * 48);
+  }
+
+  const safeStartRank = targetRank + 1;
+  const safeEndRank = hasDemotion
+    ? summary.relegationCutoffRank
+    : summary.totalPlayers;
+  const safeSpan = Math.max(1, safeEndRank - safeStartRank);
+  const safeRatio = 1 - Math.min(1, (summary.rank - safeStartRank) / safeSpan);
+  return Math.round(28 + safeRatio * 48);
+}
 
 function buildStandingsPreview(
   standings: LeaguePlayerRow[],
@@ -134,14 +166,59 @@ function buildStandingsPreview(
   return entries;
 }
 
+function SidebarKpiTile({
+  label,
+  value,
+  valueClassName,
+  subtext,
+  subtextClassName,
+}: {
+  label: string;
+  value: string;
+  valueClassName?: string;
+  subtext: string;
+  subtextClassName?: string;
+}) {
+  return (
+    <Card variant="stat" size="sm" className="gap-1 py-3">
+      <CardHeader className="px-3">
+        <CardTitle className="text-[10px] font-medium text-zinc-400">
+          {label}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="px-3">
+        <div
+          className={cn(
+            "text-lg leading-tight font-extrabold text-white tabular-nums",
+            valueClassName
+          )}
+        >
+          {value}
+        </div>
+        <div
+          className={cn(
+            "mt-0.5 text-[10px] font-medium text-zinc-400 tabular-nums",
+            subtextClassName
+          )}
+        >
+          {subtext}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 /**
  * Right-hand "Your League Status" summary panel built with shadcn Card, Item, Badge, Avatar, Progress, Separator, and Button.
  */
 export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
   summary,
   standings,
+  divisions = [],
   currentTier,
   calibration,
+  careerStats,
+  calibrationDefaults,
   seasonLabel,
   isAuthenticated,
   needsWeeklyMatchForLeaderboard = false,
@@ -151,18 +228,48 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
   onSignIn,
 }) => {
   const isGrandmaster = summary?.tierId === "grandmaster";
+  const promoCutoffRank = summary
+    ? summary.promotionCutoffRank > 0
+      ? summary.promotionCutoffRank
+      : isGrandmaster
+        ? Math.min(3, summary.totalPlayers)
+        : 0
+    : 0;
+
   const previewEntries = useMemo(() => {
     if (!summary) return [];
-    const promoRank = isGrandmaster ? 3 : summary.promotionCutoffRank;
     return buildStandingsPreview(
       standings,
-      promoRank,
+      promoCutoffRank,
       summary.promotionCutoffLp,
       isGrandmaster
     );
-  }, [isGrandmaster, standings, summary]);
+  }, [isGrandmaster, promoCutoffRank, standings, summary]);
 
-  const activeTierId = summary?.tierId ?? currentTier?.id ?? "gold";
+  const placementSeedBands = useMemo(() => {
+    const seedTiers = divisions
+      .filter((tier) => tier.allowInitialSeed)
+      .sort((a, b) => a.order - b.order);
+    const highestOrder = seedTiers[seedTiers.length - 1]?.order;
+
+    return seedTiers.map((tier) => {
+      const theme = getLeagueTierTheme(tier.id);
+      const isHighestSeed = tier.order === highestOrder;
+      const lrLabel =
+        isHighestSeed && typeof tier.minSeedLr === "number"
+          ? `${tier.minSeedLr.toLocaleString("en-US")}+ LR`
+          : tier.lrBracket;
+      return {
+        id: tier.id,
+        name: tier.shortName,
+        lr: lrLabel,
+        badgeClass: theme.badgeClass,
+      };
+    });
+  }, [divisions]);
+
+  const fallbackTierId = divisions[divisions.length - 1]?.id ?? "bronze";
+  const activeTierId = summary?.tierId ?? currentTier?.id ?? fallbackTierId;
   const theme = getLeagueTierTheme(activeTierId);
   const TierIcon = theme.Icon;
 
@@ -226,9 +333,7 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
             {(() => {
               const totalGames = summary.wins + summary.losses + summary.draws;
               const winPct = totalGames > 0 ? (summary.wins / totalGames) * 100 : 0;
-              const targetRank = isGrandmaster
-                ? 3
-                : Math.max(1, summary.promotionCutoffRank);
+              const targetRank = Math.max(1, promoCutoffRank);
               const inTargetZone = summary.rank <= targetRank;
               const lpGap = summary.promotionCutoffLp - summary.lp;
               const lpDiff = summary.lp - summary.promotionCutoffLp;
@@ -236,84 +341,51 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
               return (
                 <>
                   <div className="grid grid-cols-2 gap-2.5">
-                    <Card variant="stat" size="sm" className="gap-1 py-3">
-                      <CardHeader className="px-3">
-                        <CardTitle className="text-[10px] font-medium text-zinc-400">
-                          League Points (LP)
-                        </CardTitle>
-                      </CardHeader>
-                      <CardContent className="px-3">
-                        <div className="text-lg leading-tight font-extrabold text-white tabular-nums">
-                          {summary.lp.toLocaleString("en-US")} LP
-                        </div>
-                        <div
-                          className={cn(
-                            "mt-0.5 text-[10px] font-semibold tabular-nums",
-                            summary.lpToday >= 0
-                              ? "text-emerald-400"
-                              : "text-rose-400"
-                          )}
-                        >
-                          {summary.lpToday >= 0
-                            ? `+${summary.lpToday} LP today`
-                            : `${summary.lpToday} LP today`}
-                        </div>
-                      </CardContent>
-                    </Card>
-
-                    <Card variant="stat" size="sm" className="gap-1 py-3">
-                      <CardHeader className="px-3">
-                        <CardTitle className="text-[10px] font-medium text-zinc-400">
-                          Match Record
-                        </CardTitle>
-                      </CardHeader>
-                      <CardContent className="px-3">
-                        <div className="text-base leading-tight font-extrabold text-white tabular-nums">
-                          {summary.wins}W • {summary.losses}L • {summary.draws}D
-                        </div>
-                        <div className="mt-0.5 text-[10px] font-medium text-zinc-400 tabular-nums">
-                          {summary.weeklyMatches}{" "}
-                          {summary.weeklyMatches === 1 ? "Game" : "Games"} Total
-                        </div>
-                      </CardContent>
-                    </Card>
-
-                    <Card variant="stat" size="sm" className="gap-1 py-3">
-                      <CardHeader className="px-3">
-                        <CardTitle className="text-[10px] font-medium text-zinc-400">
-                          Win Rate
-                        </CardTitle>
-                      </CardHeader>
-                      <CardContent className="px-3">
-                        <div className="text-lg leading-tight font-extrabold text-emerald-400 tabular-nums">
-                          {winPct.toFixed(1)}%
-                        </div>
-                        <div className="mt-0.5 text-[10px] font-medium text-zinc-400 tabular-nums">
-                          Streak: {summary.winStreak}{" "}
-                          {summary.winStreak === 1 ? "Win" : "Wins"}
-                        </div>
-                      </CardContent>
-                    </Card>
-
-                    <Card variant="stat" size="sm" className="gap-1 py-3">
-                      <CardHeader className="px-3">
-                        <CardTitle className="text-[10px] font-medium text-zinc-400">
-                          {inTargetZone
-                            ? "Cutoff Cushion"
-                            : `Points to Top ${targetRank}`}
-                        </CardTitle>
-                      </CardHeader>
-                      <CardContent className="px-3">
-                        <div className="text-lg leading-tight font-extrabold text-cyan-400 tabular-nums">
-                          {inTargetZone
-                            ? `+${Math.max(0, summary.lp - summary.promotionCutoffLp)} LP`
-                            : `${Math.max(0, lpGap)} LP`}
-                        </div>
-                        <div className="mt-0.5 text-[10px] font-medium text-zinc-400 tabular-nums">
-                          Target: #{targetRank} ({summary.promotionCutoffLp} LP)
-                        </div>
-                      </CardContent>
-                    </Card>
+                    <SidebarKpiTile
+                      label="League Points (LP)"
+                      value={`${summary.lp.toLocaleString("en-US")} LP`}
+                      subtext={
+                        summary.lpToday >= 0
+                          ? `+${summary.lpToday} LP today`
+                          : `${summary.lpToday} LP today`
+                      }
+                      subtextClassName={cn(
+                        "font-semibold",
+                        summary.lpToday >= 0
+                          ? "text-emerald-400"
+                          : "text-rose-400"
+                      )}
+                    />
+                    <SidebarKpiTile
+                      label="Match Record"
+                      value={`${summary.wins}W • ${summary.losses}L • ${summary.draws}D`}
+                      valueClassName="text-base"
+                      subtext={`${summary.weeklyMatches} ${
+                        summary.weeklyMatches === 1 ? "Game" : "Games"
+                      } Total`}
+                    />
+                    <SidebarKpiTile
+                      label="Win Rate"
+                      value={`${winPct.toFixed(1)}%`}
+                      valueClassName="text-emerald-400"
+                      subtext={`Streak: ${summary.winStreak} ${
+                        summary.winStreak === 1 ? "Win" : "Wins"
+                      }`}
+                    />
+                    <SidebarKpiTile
+                      label={
+                        inTargetZone
+                          ? "Cutoff Cushion"
+                          : `Points to Top ${targetRank}`
+                      }
+                      value={
+                        inTargetZone
+                          ? `+${Math.max(0, summary.lp - summary.promotionCutoffLp)} LP`
+                          : `${Math.max(0, lpGap)} LP`
+                      }
+                      valueClassName="text-cyan-400"
+                      subtext={`Target: #${targetRank} (${summary.promotionCutoffLp} LP)`}
+                    />
                   </div>
 
                   <Separator className="bg-zinc-800/80" />
@@ -322,21 +394,11 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
                   {(() => {
                     const hasDemotion =
                       summary.tierId !== "bronze" && summary.totalPlayers >= 4;
-                    const youPercent =
-                      summary.totalPlayers <= 1
-                        ? 88
-                        : Math.min(
-                            95,
-                            Math.max(
-                              6,
-                              Math.round(
-                                95 -
-                                  ((summary.rank - 1) /
-                                    Math.max(1, summary.totalPlayers - 1)) *
-                                    89
-                              )
-                            )
-                          );
+                    const youPercent = computeThresholdProgressPercent(
+                      summary,
+                      targetRank,
+                      hasDemotion
+                    );
 
                     return (
                       <div className="space-y-2">
@@ -526,10 +588,8 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
                               "font-bold tabular-nums",
                               isYou
                                 ? "text-cyan-400"
-                                : player.rank <=
-                                    (isGrandmaster
-                                      ? 3
-                                      : summary.promotionCutoffRank)
+                                : promoCutoffRank > 0 &&
+                                    player.rank <= promoCutoffRank
                                   ? "text-emerald-400"
                                   : "text-zinc-300"
                             )}
@@ -543,6 +603,25 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
                 </ItemGroup>
               )}
             </div>
+
+            {careerStats &&
+            (careerStats.matchesPlayed >
+              summary.wins + summary.losses + summary.draws ||
+              careerStats.totalLp !== summary.lp) ? (
+              <Card variant="stat" size="sm" className="py-2.5">
+                <CardContent className="flex flex-wrap items-center justify-between gap-2 px-3 text-[11px]">
+                  <span className="font-medium text-zinc-400">
+                    All-Time League
+                  </span>
+                  <span className="font-semibold text-zinc-200 tabular-nums">
+                    {careerStats.wins}W • {careerStats.losses}L •{" "}
+                    {careerStats.draws}D •{" "}
+                    {careerStats.totalLp.toLocaleString("en-US")} LP •{" "}
+                    {careerStats.leagueRating.toLocaleString("en-US")} LR
+                  </span>
+                </CardContent>
+              </Card>
+            ) : null}
 
             {/* Bottom Primary CTA */}
             {onPlayMatch ? (
@@ -586,22 +665,60 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
               </ItemContent>
             </Item>
 
-            <Card variant="stat" size="sm" className="py-3.5">
-              <CardContent className="space-y-2 px-3.5 text-xs">
-                <div className="flex items-center justify-between text-zinc-400">
-                  <span>League Rating (LR)</span>
-                  <span className="font-bold text-white tabular-nums">
-                    {(calibration?.leagueRating ?? 1000).toLocaleString("en-US")}{" "}
-                    LR
-                  </span>
-                </div>
-                <p className="text-[11px] leading-relaxed text-zinc-400">
-                  Your tier is preserved across weeks. Play 1 rated League match
-                  this week to join an active weekly leaderboard and start earning
-                  LP.
-                </p>
-              </CardContent>
-            </Card>
+            {(() => {
+              const cWins = careerStats?.wins ?? calibration?.wins ?? 0;
+              const cLosses = careerStats?.losses ?? calibration?.losses ?? 0;
+              const cDraws = careerStats?.draws ?? calibration?.draws ?? 0;
+              const cTotal = cWins + cLosses + cDraws;
+              const cWinPct = cTotal > 0 ? (cWins / cTotal) * 100 : 0;
+              const cTotalLp = careerStats?.totalLp ?? 0;
+              const cBestStreak =
+                careerStats?.bestWinStreak ?? calibration?.winStreak ?? 0;
+              const cLr =
+                careerStats?.leagueRating ??
+                calibration?.leagueRating ??
+                calibration?.startingLeagueRating ??
+                calibrationDefaults?.startingLeagueRating ??
+                0;
+
+              return (
+                <>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <SidebarKpiTile
+                      label="League Rating (LR)"
+                      value={`${cLr.toLocaleString("en-US")} LR`}
+                      subtext="Tier preserved"
+                      subtextClassName="text-cyan-300"
+                    />
+                    <SidebarKpiTile
+                      label="Career LP Earned"
+                      value={`${cTotalLp.toLocaleString("en-US")} LP`}
+                      subtext="0 LP this week"
+                    />
+                    <SidebarKpiTile
+                      label="Career Record"
+                      value={`${cWins}W • ${cLosses}L • ${cDraws}D`}
+                      valueClassName="text-base"
+                      subtext={`${cTotal} ${cTotal === 1 ? "Game" : "Games"} Total`}
+                    />
+                    <SidebarKpiTile
+                      label="Win Rate"
+                      value={`${cWinPct.toFixed(1)}%`}
+                      valueClassName="text-emerald-400"
+                      subtext={`Best Streak: ${cBestStreak}`}
+                    />
+                  </div>
+
+                  <Card variant="stat" size="sm" className="py-3">
+                    <CardContent className="px-3.5 text-[11px] leading-relaxed text-zinc-400">
+                      Your tier is preserved across weeks. Play 1 rated League
+                      match this week to join an active weekly leaderboard and
+                      start earning LP.
+                    </CardContent>
+                  </Card>
+                </>
+              );
+            })()}
 
             {onPlayMatch ? (
               <Button
@@ -622,11 +739,25 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
         <Card variant="status" className="border-cyan-500/30 py-0">
           <CardContent className="space-y-4 p-5">
             {(() => {
-              const required = calibration?.placementGamesRequired ?? 5;
+              const startingLr =
+                calibration?.startingLeagueRating ??
+                calibrationDefaults?.startingLeagueRating;
+              const required =
+                calibration?.placementGamesRequired ??
+                calibrationDefaults?.placementGamesRequired ??
+                5;
               const played = Math.min(
                 required,
                 Math.max(0, calibration?.placementGamesPlayed ?? 0)
               );
+              const currentLr = calibration?.leagueRating ?? startingLr;
+              const calWins = calibration?.wins ?? careerStats?.wins ?? 0;
+              const calLosses = calibration?.losses ?? careerStats?.losses ?? 0;
+              const calDraws = calibration?.draws ?? careerStats?.draws ?? 0;
+              const calTotal = calWins + calLosses + calDraws;
+              const calWinPct = calTotal > 0 ? (calWins / calTotal) * 100 : 0;
+              const calStreak =
+                calibration?.winStreak ?? careerStats?.winStreak ?? 0;
               const pct = Math.round((played / Math.max(1, required)) * 100);
               const remaining = Math.max(0, required - played);
 
@@ -650,12 +781,28 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
                         Play {required} rated games to calibrate your league
                       </ItemTitle>
                       <ItemDescription className="text-[11px] font-medium text-zinc-300 tabular-nums">
-                        {played} / {required} Games Played •{" "}
-                        {(calibration?.leagueRating ?? 1000).toLocaleString("en-US")}{" "}
-                        LR
+                        {played} / {required} Games Played
+                        {currentLr !== undefined
+                          ? ` • ${currentLr.toLocaleString("en-US")} LR`
+                          : ""}
                       </ItemDescription>
                     </ItemContent>
                   </Item>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <SidebarKpiTile
+                      label="Match Record"
+                      value={`${calWins}W • ${calLosses}L • ${calDraws}D`}
+                      valueClassName="text-base"
+                      subtext={`${calTotal} ${calTotal === 1 ? "Match" : "Matches"} Recorded`}
+                    />
+                    <SidebarKpiTile
+                      label="Win Rate"
+                      value={`${calWinPct.toFixed(1)}%`}
+                      valueClassName="text-emerald-400"
+                      subtext={`Streak: ${calStreak} ${calStreak === 1 ? "Win" : "Wins"}`}
+                    />
+                  </div>
 
                   <Card variant="stat" size="sm" className="py-3.5">
                     <CardContent className="space-y-3 px-3.5 text-xs">
@@ -674,7 +821,12 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
                         indicatorClassName="rounded-full bg-gradient-to-r from-cyan-500 to-emerald-400"
                       />
 
-                      <div className="grid grid-cols-5 gap-1.5 pt-1">
+                      <div
+                        className="grid gap-1.5 pt-1"
+                        style={{
+                          gridTemplateColumns: `repeat(${required}, minmax(0, 1fr))`,
+                        }}
+                      >
                         {Array.from({ length: required }, (_, idx) => {
                           const stepNum = idx + 1;
                           const isDone = stepNum <= played;
@@ -715,40 +867,46 @@ export const LeagueStatusSidebar: React.FC<LeagueStatusSidebarProps> = ({
                     </CardContent>
                   </Card>
 
-                  <Card variant="stat" size="sm" className="py-3.5">
-                    <CardContent className="space-y-2 px-3.5">
-                      <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                        <span>Initial Seed Brackets</span>
-                        <span className="inline-flex items-center gap-1 font-medium normal-case text-amber-400">
-                          <Trophy className="h-3 w-3" />
-                          <span>Starts at 1,000 LR</span>
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        {PLACEMENT_SEED_BANDS.map((band) => (
-                          <Card
-                            key={band.name}
-                            variant="stat"
-                            size="sm"
-                            className="gap-1 rounded-lg bg-[#0c101a] px-2.5 py-2"
-                          >
-                            <Badge
-                              variant="outline"
-                              className={cn(
-                                "h-auto rounded px-1.5 py-0 text-[9px] font-bold",
-                                band.tone
-                              )}
+                  {placementSeedBands.length > 0 ? (
+                    <Card variant="stat" size="sm" className="py-3.5">
+                      <CardContent className="space-y-2 px-3.5">
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                          <span>Initial Seed Brackets</span>
+                          {startingLr !== undefined ? (
+                            <span className="inline-flex items-center gap-1 font-medium normal-case text-amber-400 tabular-nums">
+                              <Trophy className="h-3 w-3" />
+                              <span>
+                                Starts at {startingLr.toLocaleString("en-US")} LR
+                              </span>
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          {placementSeedBands.map((band) => (
+                            <Card
+                              key={band.id}
+                              variant="stat"
+                              size="sm"
+                              className="gap-1 rounded-lg bg-[#0c101a] px-2.5 py-2"
                             >
-                              {band.name}
-                            </Badge>
-                            <div className="text-[11px] font-semibold text-zinc-200 tabular-nums">
-                              {band.lr}
-                            </div>
-                          </Card>
-                        ))}
-                      </div>
-                    </CardContent>
-                  </Card>
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  "h-auto rounded px-1.5 py-0 text-[9px] font-bold",
+                                  band.badgeClass
+                                )}
+                              >
+                                {band.name}
+                              </Badge>
+                              <div className="text-[11px] font-semibold text-zinc-200 tabular-nums">
+                                {band.lr}
+                              </div>
+                            </Card>
+                          ))}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  ) : null}
 
                   <Item
                     variant="outline"
