@@ -19,15 +19,20 @@ import {
 } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import type { GoldLeagueSummary } from "@/data/goldLeagueData";
+import type { LeagueCareerStatsDto } from "@/lib/leaguesApi";
 
 interface LeagueKpiGridProps {
   summary: GoldLeagueSummary;
+  careerStats?: LeagueCareerStatsDto | null;
 }
 
 /**
  * Three-column KPI summary row for the player's current league cohort.
  */
-export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
+export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({
+  summary,
+  careerStats,
+}) => {
   const isGrandmaster = summary.tierId === "grandmaster";
   const targetRank = isGrandmaster
     ? Math.max(1, summary.promotionCutoffRank || Math.min(3, summary.totalPlayers))
@@ -37,10 +42,14 @@ export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
   const ranksNeeded = Math.max(0, summary.rank - targetRank);
   const lpDiff = summary.lp - summary.promotionCutoffLp;
 
-  const totalGames = summary.wins + summary.losses + summary.draws;
-  const winPct = totalGames > 0 ? (summary.wins / totalGames) * 100 : 0;
-  const lossPct = totalGames > 0 ? (summary.losses / totalGames) * 100 : 0;
-  const drawPct = totalGames > 0 ? (summary.draws / totalGames) * 100 : 0;
+  const recordWins = careerStats?.wins ?? summary.wins;
+  const recordLosses = careerStats?.losses ?? summary.losses;
+  const recordDraws = careerStats?.draws ?? summary.draws;
+  const recordStreak = careerStats?.winStreak ?? summary.winStreak;
+  const totalGames = recordWins + recordLosses + recordDraws;
+  const winPct = totalGames > 0 ? (recordWins / totalGames) * 100 : 0;
+  const lossPct = totalGames > 0 ? (recordLosses / totalGames) * 100 : 0;
+  const drawPct = totalGames > 0 ? (recordDraws / totalGames) * 100 : 0;
 
   const standingProgressValue =
     summary.totalPlayers <= 1
@@ -230,7 +239,7 @@ export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
               className="h-auto rounded-full border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-400"
             >
               <Flame className="h-3 w-3" />
-              <span>{summary.winStreak}-Win Streak</span>
+              <span>{recordStreak}-Win Streak</span>
             </Badge>
           </CardAction>
         </CardHeader>
@@ -239,15 +248,15 @@ export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-baseline gap-3 tabular-nums">
               <span className="text-4xl xl:text-[42px] leading-none font-extrabold tracking-tight text-white">
-                {summary.wins}
+                {recordWins}
                 <span className="ml-0.5 text-xs font-bold text-emerald-400">W</span>
               </span>
               <span className="text-4xl xl:text-[42px] leading-none font-extrabold tracking-tight text-white">
-                {summary.losses}
+                {recordLosses}
                 <span className="ml-0.5 text-xs font-bold text-rose-400">L</span>
               </span>
               <span className="text-4xl xl:text-[42px] leading-none font-extrabold tracking-tight text-white">
-                {summary.draws}
+                {recordDraws}
                 <span className="ml-0.5 text-xs font-bold text-zinc-400">D</span>
               </span>
             </div>
@@ -262,7 +271,7 @@ export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
 
           <div className="space-y-2.5">
             <div
-              aria-label={`Win/Loss/Draw ratio: ${summary.wins} wins, ${summary.losses} losses, ${summary.draws} draws`}
+              aria-label={`Win/Loss/Draw ratio: ${recordWins} wins, ${recordLosses} losses, ${recordDraws} draws`}
               className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full bg-zinc-800/80"
             >
               {totalGames > 0 ? (
@@ -289,25 +298,25 @@ export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-zinc-400">
                 <span className="inline-flex items-center gap-1 whitespace-nowrap">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  <span>{summary.wins} Wins</span>
+                  <span>{recordWins} Wins</span>
                 </span>
                 <span aria-hidden="true" className="text-zinc-600">
                   •
                 </span>
                 <span className="inline-flex items-center gap-1 whitespace-nowrap">
                   <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-                  <span>{summary.losses} Losses</span>
+                  <span>{recordLosses} Losses</span>
                 </span>
                 <span aria-hidden="true" className="text-zinc-600">
                   •
                 </span>
                 <span className="inline-flex items-center gap-1 whitespace-nowrap">
                   <span className="h-1.5 w-1.5 rounded-full bg-zinc-400" />
-                  <span>{summary.draws} Draws</span>
+                  <span>{recordDraws} Draws</span>
                 </span>
               </div>
               <span className="shrink-0 font-semibold text-emerald-400 whitespace-nowrap">
-                {summary.winStreak >= 3 ? "Peak form" : "Season record"}
+                {recordStreak >= 3 ? "Peak form" : "League record"}
               </span>
             </div>
           </div>

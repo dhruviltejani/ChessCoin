@@ -384,7 +384,10 @@ export const LeaguesPage: React.FC = () => {
                 onPlayMatch={handlePlayLeagueMatch}
               />
 
-              <LeagueKpiGrid summary={uiSummary} />
+              <LeagueKpiGrid
+                summary={uiSummary}
+                careerStats={leagueData?.careerStats ?? null}
+              />
 
               <DivisionSpectrumCard summary={uiSummary} />
 
