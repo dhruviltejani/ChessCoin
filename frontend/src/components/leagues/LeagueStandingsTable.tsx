@@ -107,7 +107,7 @@ function getAvatarFallbackClass(player: LeaguePlayerRow): string {
  */
 export const LeagueStandingsTable: React.FC<LeagueStandingsTableProps> = ({
   players,
-  cohortName = "Cohort A",
+  cohortName = "Leaderboard A",
   tierId = "gold",
   nextTierName = "Diamond League",
   previousTierName = "Silver League",
@@ -158,7 +158,9 @@ export const LeagueStandingsTable: React.FC<LeagueStandingsTableProps> = ({
         <div className="flex items-center gap-2">
           <BarChart2 className="h-4 w-4 text-cyan-400" />
           <h2 className="text-base sm:text-lg font-bold tracking-tight text-white">
-            League Standings — {cohortName}
+            {/leaderboard/i.test(cohortName)
+              ? `Weekly ${cohortName}`
+              : `Weekly Leaderboard — ${cohortName}`}
           </h2>
         </div>
         <span className="text-xs text-zinc-400 tabular-nums">
@@ -170,7 +172,7 @@ export const LeagueStandingsTable: React.FC<LeagueStandingsTableProps> = ({
         {players.length === 0 ? (
           <div className="px-6 py-12 text-center space-y-2">
             <p className="text-sm font-semibold text-white">
-              No active standings in this cohort yet
+              No active standings in this weekly leaderboard yet
             </p>
             <p className="text-xs text-zinc-400">
               Complete a rated league match to claim Rank #1 in {cohortName}.
@@ -236,7 +238,7 @@ export const LeagueStandingsTable: React.FC<LeagueStandingsTableProps> = ({
                                 ? "GM APEX CROWN CUTOFF — SEASON CHESSCOIN CROWN"
                                 : isPromotion
                                   ? `PROMOTION CUTOFF THRESHOLD — ADVANCE TO ${(nextTierName ?? "NEXT TIER").toUpperCase()}`
-                                  : `RELEGATION DANGER THRESHOLD — RELEGATE TO ${(previousTierName ?? "LOWER TIER").toUpperCase()}`}
+                                  : `DEMOTION DANGER THRESHOLD — DEMOTE TO ${(previousTierName ?? "LOWER TIER").toUpperCase()}`}
                             </span>
                           </span>
                           <span
@@ -383,7 +385,7 @@ export const LeagueStandingsTable: React.FC<LeagueStandingsTableProps> = ({
                           getStatusBadgeClass(player.status)
                         )}
                       >
-                        {player.status}
+                        {player.status === "Relegation" ? "Demote" : player.status}
                       </Badge>
                     </TableCell>
                   </TableRow>

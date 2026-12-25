@@ -9,6 +9,7 @@ import { LeagueCalibrationCard } from "@/components/leagues/LeagueCalibrationCar
 import { LeagueHeroCard } from "@/components/leagues/LeagueHeroCard";
 import { LeagueKpiGrid } from "@/components/leagues/LeagueKpiGrid";
 import { LeagueStandingsTable } from "@/components/leagues/LeagueStandingsTable";
+import { LeagueStatusSidebar } from "@/components/leagues/LeagueStatusSidebar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -27,7 +28,7 @@ import {
 import { queryKeys } from "@/lib/queryClient";
 import { useCurrentPlayer } from "@/hooks/useAuth";
 
-type LeaguesViewMode = "my-league" | "divisions" | "inspect-tier";
+type LeaguesViewMode = "divisions" | "my-league" | "inspect-tier";
 
 function formatSeasonCountdown(endsAtIso: string | undefined, nowMs: number): string {
   if (!endsAtIso) return "Weekly Reset";
@@ -69,7 +70,7 @@ export const LeaguesPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<LeaguesViewMode>("my-league");
+  const [viewMode, setViewMode] = useState<LeaguesViewMode>("divisions");
   const [inspectedTierId, setInspectedTierId] = useState<LeagueTierId | null>(null);
   const [initialNowMs] = useState<number>(() => Date.now());
 
@@ -143,6 +144,11 @@ export const LeaguesPage: React.FC = () => {
     [leagueData?.standings]
   );
 
+  const currentUiTier = useMemo(
+    () => divisions.find((tier) => tier.isCurrent) ?? null,
+    [divisions]
+  );
+
   const inspectedRows = useMemo(
     () => mapStandingsToRows(tierStandingsQuery.data?.standings ?? []),
     [tierStandingsQuery.data?.standings]
@@ -213,9 +219,8 @@ export const LeaguesPage: React.FC = () => {
 
       {/* Mobile Drawer */}
       <div
-        className={`fixed inset-y-0 left-0 z-50 transform transition-transform duration-300 ease-in-out md:hidden ${
-          mobileSidebarOpen ? "translate-x-0" : "-translate-x-full"
-        }`}
+        className={`fixed inset-y-0 left-0 z-50 transform transition-transform duration-300 ease-in-out md:hidden ${mobileSidebarOpen ? "translate-x-0" : "-translate-x-full"
+          }`}
       >
         <div className="relative h-full">
           <button
@@ -278,20 +283,6 @@ export const LeaguesPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setInspectedTierId(null);
-                  setViewMode("my-league");
-                }}
-                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                  viewMode === "my-league"
-                    ? "bg-[#22d3ee] text-[#041820] font-bold shadow-sm"
-                    : "text-zinc-400 hover:text-white"
-                }`}
-              >
-                {leagueData?.calibration.calibrated ? "My League" : "Calibration"}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setInspectedTierId(null);
                   setViewMode("divisions");
                 }}
                 className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
@@ -300,7 +291,23 @@ export const LeaguesPage: React.FC = () => {
                     : "text-zinc-400 hover:text-white"
                 }`}
               >
-                All 6 Divisions
+                All 6 Leagues
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectedTierId(null);
+                  setViewMode("my-league");
+                }}
+                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  viewMode === "my-league"
+                    ? "bg-[#22d3ee] text-[#041820] font-bold shadow-sm"
+                    : "text-zinc-400 hover:text-white"
+                }`}
+              >
+                {leagueData?.calibration.calibrated
+                  ? "My Weekly Leaderboard"
+                  : "Calibration"}
               </button>
             </div>
 
@@ -348,7 +355,7 @@ export const LeaguesPage: React.FC = () => {
                   className="rounded-xl border-zinc-800 bg-[#0c101a] text-xs text-zinc-300 hover:text-white cursor-pointer"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>Back to All 6 Divisions</span>
+                  <span>Back to All 6 Leagues</span>
                 </Button>
               </div>
 
@@ -382,14 +389,49 @@ export const LeaguesPage: React.FC = () => {
               ) : null}
             </div>
           ) : viewMode === "divisions" ? (
-            <DivisionsOverviewPanel
-              divisions={divisions}
-              calibrated={Boolean(leagueData?.calibration.calibrated)}
-              placementGamesPlayed={leagueData?.calibration.placementGamesPlayed ?? 0}
-              placementGamesRequired={leagueData?.calibration.placementGamesRequired ?? 5}
-              onSelectTier={handleSelectTier}
-              onReturnToMyLeague={() => setViewMode("my-league")}
-            />
+            <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+              <div className="min-w-0 lg:col-span-7 xl:col-span-8">
+                <DivisionsOverviewPanel
+                  divisions={divisions}
+                  calibrated={Boolean(leagueData?.calibration.calibrated)}
+                  summary={uiSummary}
+                  currentTier={currentUiTier}
+                  needsWeeklyMatchForLeaderboard={Boolean(
+                    leagueData?.needsWeeklyMatchForCohort
+                  )}
+                  placementGamesPlayed={leagueData?.calibration.placementGamesPlayed ?? 0}
+                  placementGamesRequired={
+                    leagueData?.calibration.placementGamesRequired ?? 5
+                  }
+                  leagueRating={leagueData?.calibration.leagueRating ?? 1000}
+                  isAuthenticated={isAuthenticated}
+                  onSelectTier={handleSelectTier}
+                  onPlayMatch={handlePlayLeagueMatch}
+                  onSignIn={() => navigate("/signin")}
+                />
+              </div>
+
+              <div className="min-w-0 lg:col-span-5 xl:col-span-4 lg:sticky lg:top-6">
+                <LeagueStatusSidebar
+                  summary={uiSummary}
+                  standings={uiStandings}
+                  currentTier={currentUiTier}
+                  calibration={leagueData?.calibration ?? null}
+                  seasonLabel={seasonInfo?.label}
+                  isAuthenticated={isAuthenticated}
+                  needsWeeklyMatchForLeaderboard={Boolean(
+                    leagueData?.needsWeeklyMatchForCohort
+                  )}
+                  currentUserAvatarUrl={avatarUrl}
+                  onViewFullStandings={() => {
+                    setInspectedTierId(null);
+                    setViewMode("my-league");
+                  }}
+                  onPlayMatch={handlePlayLeagueMatch}
+                  onSignIn={() => navigate("/signin")}
+                />
+              </div>
+            </div>
           ) : !isAuthenticated ? (
             <div className="space-y-6">
               <LeagueCalibrationCard
@@ -411,7 +453,9 @@ export const LeaguesPage: React.FC = () => {
               <DivisionsOverviewPanel
                 divisions={divisions}
                 calibrated={false}
+                isAuthenticated={false}
                 onSelectTier={handleSelectTier}
+                onSignIn={() => navigate("/signin")}
               />
             </div>
           ) : leagueData && !leagueData.calibration.calibrated ? (
@@ -425,11 +469,25 @@ export const LeaguesPage: React.FC = () => {
                 calibrated={false}
                 placementGamesPlayed={leagueData.calibration.placementGamesPlayed}
                 placementGamesRequired={leagueData.calibration.placementGamesRequired}
+                leagueRating={leagueData.calibration.leagueRating}
                 onSelectTier={handleSelectTier}
+                onPlayMatch={handlePlayLeagueMatch}
               />
             </div>
           ) : leagueData && leagueData.currentTier && leagueData.needsWeeklyMatchForCohort ? (
             <div className="space-y-6">
+              <div className="flex items-center justify-between gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setViewMode("divisions")}
+                  className="rounded-xl border-zinc-800 bg-[#0c101a] text-xs text-zinc-300 hover:text-white cursor-pointer"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>Back to All 6 Leagues</span>
+                </Button>
+              </div>
+
               <LeagueHeroCard
                 leagueName={leagueData.currentTier.name}
                 tierId={leagueData.currentTier.id}
@@ -444,13 +502,13 @@ export const LeaguesPage: React.FC = () => {
                   <div className="space-y-1">
                     <div className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-400">
                       <Shield className="h-4 w-4" />
-                      <span>{leagueData.season.label} Cohort Entry Ready</span>
+                      <span>{leagueData.season.label} Weekly Leaderboard Entry Ready</span>
                     </div>
                     <h2 className="text-lg font-bold text-white">
-                      Play 1 rated match to enter this week&apos;s {leagueData.currentTier.name} cohort
+                      Play 1 rated match to enter this week&apos;s {leagueData.currentTier.name} leaderboard
                     </h2>
                     <p className="text-xs text-zinc-400">
-                      Your league tier is preserved across weeks. Complete your first rated PvP game this season to be placed into an active cohort and start earning LP.
+                      Your league tier is preserved across weeks. Complete your first rated PvP game this season to join an active weekly leaderboard and start earning LP.
                     </p>
                   </div>
                   <Button
@@ -459,7 +517,7 @@ export const LeaguesPage: React.FC = () => {
                     className="h-11 shrink-0 rounded-xl bg-[#22d3ee] px-5 text-xs font-bold text-[#041820] hover:bg-[#38e0fa] cursor-pointer"
                   >
                     <Swords className="h-4 w-4" />
-                    <span>Enter Weekly Cohort</span>
+                    <span>Enter Weekly Leaderboard</span>
                   </Button>
                 </CardContent>
               </Card>
@@ -467,11 +525,26 @@ export const LeaguesPage: React.FC = () => {
               <DivisionsOverviewPanel
                 divisions={divisions}
                 calibrated={true}
+                currentTier={currentUiTier}
+                needsWeeklyMatchForLeaderboard={true}
                 onSelectTier={handleSelectTier}
+                onPlayMatch={handlePlayLeagueMatch}
               />
             </div>
           ) : uiSummary ? (
             <div className="space-y-5">
+              <div className="flex items-center justify-between gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setViewMode("divisions")}
+                  className="rounded-xl border-zinc-800 bg-[#0c101a] text-xs text-zinc-300 hover:text-white cursor-pointer"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>Back to All 6 Leagues</span>
+                </Button>
+              </div>
+
               <LeagueHeroCard
                 leagueName={uiSummary.leagueName}
                 tierId={uiSummary.tierId}

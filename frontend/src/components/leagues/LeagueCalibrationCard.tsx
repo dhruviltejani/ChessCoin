@@ -76,7 +76,7 @@ export const LeagueCalibrationCard: React.FC<LeagueCalibrationCardProps> = ({
             <p className="text-xs sm:text-sm leading-relaxed text-zinc-400">
               League matches use their own{" "}
               <span className="text-cyan-300 font-semibold">
-                League Rating (LR) &amp; Cohort LP
+                League Rating (LR) &amp; Weekly Leaderboard LP
               </span>{" "}
               system — completely separate from your standard Bullet, Blitz, Rapid, and
               Classical Chess ELO. Finish {total} League matches to place into Bronze,

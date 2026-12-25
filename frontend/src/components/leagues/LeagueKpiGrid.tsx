@@ -98,7 +98,7 @@ export const LeagueKpiGrid: React.FC<LeagueKpiGridProps> = ({ summary }) => {
           <div className="space-y-2.5">
             <Progress
               value={standingProgressValue}
-              aria-label="Standing progress within league cohort"
+              aria-label="Standing progress within weekly leaderboard"
               className="h-2 bg-zinc-800/90"
               indicatorClassName={
                 inPromotionZone

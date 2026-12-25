@@ -164,9 +164,15 @@ interface MembershipRow {
 
 function formatCohortName(index: number): string {
   if (index >= 1 && index <= 26) {
-    return `Cohort ${String.fromCharCode(64 + index)}`;
+    return `Leaderboard ${String.fromCharCode(64 + index)}`;
   }
-  return `Cohort ${index}`;
+  return `Leaderboard ${index}`;
+}
+
+function toLeaderboardDisplayName(rawName?: string | null): string {
+  const trimmed = rawName?.trim();
+  if (!trimmed) return "Leaderboard A";
+  return trimmed.replace(/^Cohort\b/i, "Leaderboard");
 }
 
 function computeInitials(name: string): string {
@@ -196,11 +202,11 @@ function buildPromotionRuleLabel(tier: LeagueTierDefinition): string {
 
 function buildRelegationRuleLabel(tier: LeagueTierDefinition): string {
   if (tier.relegationSlots <= 0) {
-    return "Entry floor (No relegation)";
+    return "Entry floor (No demotion)";
   }
   const prev = getPreviousLeagueTier(tier.id);
   const targetName = prev ? prev.shortName : "Lower Tier";
-  return `Bottom ${tier.relegationSlots} relegate to ${targetName}`;
+  return `Bottom ${tier.relegationSlots} demote to ${targetName}`;
 }
 
 /**
@@ -1002,7 +1008,7 @@ export async function getPlayerLeagueOverview(
         );
         membership = {
           ...enrolled,
-          cohort_name: cohortNameRes.rows[0]?.cohort_name ?? "Cohort A",
+          cohort_name: toLeaderboardDisplayName(cohortNameRes.rows[0]?.cohort_name),
         };
       }
     }
@@ -1071,7 +1077,7 @@ export async function getPlayerLeagueOverview(
       seasonNumber: season.season_number,
       seasonLabel: season.label,
       cohortId: membership.cohort_id,
-      cohortName: membership.cohort_name,
+      cohortName: toLeaderboardDisplayName(membership.cohort_name),
       totalPlayers,
       rank,
       topPercentile: Math.max(1, Math.round((rank / Math.max(1, totalPlayers)) * 100)),
@@ -1229,7 +1235,7 @@ export async function getLeagueTierStandings(
       startsAt: new Date(season.starts_at).toISOString(),
       endsAt: new Date(season.ends_at).toISOString(),
     },
-    cohortName: targetCohort?.cohort_name ?? "Cohort A",
+    cohortName: toLeaderboardDisplayName(targetCohort?.cohort_name),
     standings,
   };
 }

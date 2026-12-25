@@ -674,7 +674,7 @@ export const Dashboard = () => {
                                 ? inPromoZone
                                   ? "(Qualifying)"
                                   : "(Climb)"
-                                : "(Join Cohort)"}
+                                : "(Join Leaderboard)"}
                             </span>
                           </div>
                         </div>
@@ -695,14 +695,14 @@ export const Dashboard = () => {
                               ? isGrandmaster
                                 ? "CROWN ZONE PROGRESS"
                                 : "PROMOTION THRESHOLD PROGRESS"
-                              : "WEEKLY COHORT STATUS"}
+                              : "WEEKLY LEADERBOARD STATUS"}
                           </span>
                           <span className="text-[11px] font-bold text-amber-400 tabular-nums">
                             {leagueSummary
                               ? isGrandmaster
                                 ? `${progressPct}% to Crown`
                                 : `${progressPct}% to ${leagueSummary.nextTierName?.replace(" League", "") ?? "Next Tier"}`
-                              : "Play 1 rated match to join Cohort"}
+                              : "Play 1 rated match to join Leaderboard"}
                           </span>
                         </div>
 

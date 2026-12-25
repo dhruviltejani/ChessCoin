@@ -43,7 +43,7 @@ export const LeagueHeroCard: React.FC<LeagueHeroCardProps> = ({
       ? "Compete at the ChessCoin GM Apex tier using your dedicated League Rating (LR) & LP. Finish in the top 3 at the Sunday cutoff to claim the Season ChessCoin Crown."
       : nextTierName
         ? `Compete in dedicated League Matches (separate from standard Chess ELO) using League Rating (LR) & LP. Finish in the top ${promotionCutoffRank} at the Sunday cutoff to promote to ${nextTierName}.`
-        : "Compete in dedicated League Matches using your League Rating (LR) & LP to climb the weekly cohort standings.";
+        : "Compete in dedicated League Matches using your League Rating (LR) & LP to climb the weekly leaderboard.";
 
   return (
     <Card className="relative w-full overflow-hidden rounded-2xl border border-zinc-800/80 bg-[#0d121d] py-0 ring-0 shadow-xl">
@@ -70,7 +70,7 @@ export const LeagueHeroCard: React.FC<LeagueHeroCardProps> = ({
             ) : null}
             {seasonLabel ? (
               <span className="text-[11px] font-semibold text-zinc-400">
-                {seasonLabel} • Weekly Cohort
+                {seasonLabel} • Weekly Leaderboard
               </span>
             ) : null}
           </div>

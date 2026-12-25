@@ -823,7 +823,7 @@ export const PlayPage: React.FC = () => {
               </h1>
               <p className="text-xs sm:text-sm text-zinc-400 max-w-2xl leading-relaxed">
                 {queueMode === "league"
-                  ? "League Match Queue — Earn League Rating (LR) & weekly cohort LP. Standard Chess ELO is not affected."
+                  ? "League Match Queue — Earn League Rating (LR) & weekly leaderboard LP. Standard Chess ELO is not affected."
                   : "Standard PvP Queue — Compete for official Bullet, Blitz, Rapid, and Classical Chess ELO."}
               </p>
             </div>

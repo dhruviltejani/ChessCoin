@@ -45,8 +45,8 @@ export const DivisionSpectrumCard: React.FC<DivisionSpectrumCardProps> = ({
 
   const retentionZoneLabel = `${summary.leagueName.replace(" League", "")} Retention Zone`;
   const relegationZoneLabel = hasRelegation
-    ? `${summary.previousTierName?.replace(" League", "") ?? "Lower"} Tier Relegation`
-    : "Entry Floor (No Relegation)";
+    ? `${summary.previousTierName?.replace(" League", "") ?? "Lower"} Tier Demotion`
+    : "Entry Floor (No Demotion)";
 
   const lpDiff = summary.lp - summary.promotionCutoffLp;
 
@@ -144,7 +144,7 @@ export const DivisionSpectrumCard: React.FC<DivisionSpectrumCardProps> = ({
                   className="absolute -translate-x-1/2 whitespace-nowrap text-[11px] font-medium text-rose-400"
                   style={{ left: `${relegationTickPercent}%` }}
                 >
-                  Relegation #{summary.relegationCutoffRank} ({summary.relegationCutoffLp} LP)
+                  Demotion #{summary.relegationCutoffRank} ({summary.relegationCutoffLp} LP)
                 </span>
               )}
               <span
@@ -160,10 +160,10 @@ export const DivisionSpectrumCard: React.FC<DivisionSpectrumCardProps> = ({
             <div className="mt-2.5 flex items-center justify-between text-[11px] font-medium sm:hidden">
               {hasRelegation ? (
                 <span className="text-rose-400">
-                  Relegation #{summary.relegationCutoffRank} ({summary.relegationCutoffLp} LP)
+                  Demotion #{summary.relegationCutoffRank} ({summary.relegationCutoffLp} LP)
                 </span>
               ) : (
-                <span className="text-zinc-400">No Relegation</span>
+                <span className="text-zinc-400">No Demotion</span>
               )}
               <span className="text-emerald-400">
                 {isGrandmaster
