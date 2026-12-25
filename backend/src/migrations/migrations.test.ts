@@ -80,6 +80,7 @@ describe("Standardized Database Migrations (node-pg-migrate + legacy reconciliat
         "007_tournament_refund_rules",
         "008_leagues_and_calibration",
         "009_league_rating_system",
+        "010_league_profile_stats",
       ]
     );
 
@@ -136,7 +137,7 @@ describe("Standardized Database Migrations (node-pg-migrate + legacy reconciliat
       migrationsSchema: MIGRATIONS_SCHEMA,
       schema: MIGRATIONS_SCHEMA,
       direction: "down",
-      count: 9,
+      count: 10,
       checkOrder: true,
       singleTransaction: true,
       advisoryLockMode: "wait",
@@ -147,6 +148,7 @@ describe("Standardized Database Migrations (node-pg-migrate + legacy reconciliat
     assert.deepEqual(
       downResult.map((m) => m.name),
       [
+        "010_league_profile_stats",
         "009_league_rating_system",
         "008_leagues_and_calibration",
         "007_tournament_refund_rules",
@@ -187,7 +189,7 @@ describe("Standardized Database Migrations (node-pg-migrate + legacy reconciliat
       ignorePattern: "\\..*",
       logger: silentLogger,
     });
-    assert.equal(reapplyResult.length, 9);
+    assert.equal(reapplyResult.length, 10);
   });
 
   it("reconciles legacy schema_migrations rows into pgmigrations without duplicate execution", async () => {

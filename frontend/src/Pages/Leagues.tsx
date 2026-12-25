@@ -442,6 +442,7 @@ export const LeaguesPage: React.FC = () => {
                   divisions={divisions}
                   currentTier={currentUiTier}
                   calibration={leagueData?.calibration ?? null}
+                  careerStats={leagueData?.careerStats ?? null}
                   calibrationDefaults={divisionsQuery.data?.calibrationDefaults ?? null}
                   seasonLabel={seasonInfo?.label}
                   isAuthenticated={isAuthenticated}

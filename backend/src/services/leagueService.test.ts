@@ -123,7 +123,16 @@ describe("leagueService dedicated LR calibration, LP ranking, and ELO isolation"
     assert.equal(midLeague.calibration.calibrated, false);
     assert.equal(midLeague.calibration.placementGamesPlayed, 4);
     assert.equal(midLeague.calibration.remainingGames, 1);
+    assert.equal(midLeague.calibration.wins, 4);
+    assert.equal(midLeague.calibration.losses, 0);
+    assert.equal(midLeague.calibration.draws, 0);
+    assert.equal(midLeague.calibration.winStreak, 4);
+    assert.equal(midLeague.careerStats.matchesPlayed, 4);
+    assert.equal(midLeague.careerStats.wins, 4);
     assert.ok(midLeague.calibration.leagueRating > 1000);
+    const midLeagueB = await getPlayerLeagueOverview(userB);
+    assert.equal(midLeagueB.calibration.losses, 4);
+    assert.equal(midLeagueB.careerStats.losses, 4);
     const ratingsMidLeague = await getAllPlayerRatings(userA);
     assert.equal(ratingsMidLeague.blitz.gamesCount, 1);
 
@@ -133,6 +142,10 @@ describe("leagueService dedicated LR calibration, LP ranking, and ELO isolation"
     const calibratedA = await getPlayerLeagueOverview(userA);
     assert.equal(calibratedA.calibration.calibrated, true);
     assert.equal(calibratedA.calibration.placementGamesPlayed, 5);
+    assert.equal(calibratedA.careerStats.wins, 5);
+    assert.equal(calibratedA.careerStats.matchesPlayed, 5);
+    assert.equal(calibratedA.careerStats.winStreak, 5);
+    assert.equal(calibratedA.careerStats.bestWinStreak, 5);
     assert.ok(calibratedA.currentTier !== null);
     assert.ok(calibratedA.summary !== null);
     assert.equal(calibratedA.summary?.lp, 0);
@@ -142,6 +155,11 @@ describe("leagueService dedicated LR calibration, LP ranking, and ELO isolation"
     const afterSixth = await getPlayerLeagueOverview(userA);
     assert.ok((afterSixth.summary?.lp ?? 0) > 0);
     assert.equal(afterSixth.summary?.wins, 1);
+    assert.equal(afterSixth.careerStats.wins, 6);
+    assert.equal(afterSixth.careerStats.matchesPlayed, 6);
+    assert.equal(afterSixth.careerStats.totalLp, afterSixth.summary?.lp);
+    assert.equal(afterSixth.careerStats.winStreak, 6);
+    assert.equal(afterSixth.careerStats.bestWinStreak, 6);
 
     const ratingsAfterLeague = await getAllPlayerRatings(userA);
     assert.equal(ratingsAfterLeague.blitz.gamesCount, 1);

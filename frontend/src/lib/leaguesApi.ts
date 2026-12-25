@@ -35,7 +35,22 @@ export interface LeagueCalibrationStatus {
   calibratedAt: string | null;
   assignedTierId: LeagueTierId | null;
   peakTierId: LeagueTierId | null;
+  wins?: number;
+  losses?: number;
+  draws?: number;
+  winStreak?: number;
   message: string;
+}
+
+export interface LeagueCareerStatsDto {
+  wins: number;
+  losses: number;
+  draws: number;
+  matchesPlayed: number;
+  totalLp: number;
+  winStreak: number;
+  bestWinStreak: number;
+  leagueRating: number;
 }
 
 export interface LeagueCalibrationDefaults {
@@ -129,6 +144,7 @@ export interface LeagueSummaryDto {
 
 export interface PlayerLeagueOverviewResponse {
   calibration: LeagueCalibrationStatus;
+  careerStats?: LeagueCareerStatsDto;
   season: LeagueSeasonDto;
   currentTier: LeagueTierDefinition | null;
   needsWeeklyMatchForCohort: boolean;
