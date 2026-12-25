@@ -1,18 +1,16 @@
 import React, { useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, CalendarClock, Loader2, Menu, Shield, Swords, X } from "lucide-react";
+import { ArrowLeft, CalendarClock, Loader2, Menu, X } from "lucide-react";
 import Sidebar from "@/components/Sidebar/Sidebar";
 import { DivisionSpectrumCard } from "@/components/leagues/DivisionSpectrumCard";
 import { DivisionsOverviewPanel } from "@/components/leagues/DivisionsOverviewPanel";
-import { LeagueCalibrationCard } from "@/components/leagues/LeagueCalibrationCard";
 import { LeagueHeroCard } from "@/components/leagues/LeagueHeroCard";
 import { LeagueKpiGrid } from "@/components/leagues/LeagueKpiGrid";
 import { LeagueStandingsTable } from "@/components/leagues/LeagueStandingsTable";
 import { LeagueStatusSidebar } from "@/components/leagues/LeagueStatusSidebar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import {
   mapApiDivisionsToUi,
   type GoldLeagueSummary,
@@ -275,56 +273,62 @@ export const LeaguesPage: React.FC = () => {
           </div>
         </header>
 
-        <main className="relative z-10 w-full max-w-[1680px] space-y-5 p-4 sm:p-5 lg:px-6 lg:py-6">
-          {/* Top Navigation Bar & Season Timer */}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800/80 bg-[#0c101a] p-1 self-start">
-              <button
+        <main className="relative z-10 w-full max-w-[1680px] space-y-6 p-4 sm:p-5 lg:px-6 lg:py-6">
+          {/* Top Page Header & Season Timer */}
+          {viewMode === "divisions" ? (
+            <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+              <div className="space-y-1">
+                <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
+                  Leagues
+                </h1>
+                <p className="max-w-2xl text-xs sm:text-sm leading-relaxed text-zinc-400">
+                  Climb through competitive leagues, track your weekly leaderboard
+                  standing, and compete for LP promotion across all 6 skill tiers.
+                </p>
+              </div>
+
+              {seasonInfo && (
+                <div className="flex shrink-0 items-center gap-2 text-xs">
+                  <Badge
+                    variant="outline"
+                    className="rounded-full border-zinc-800 bg-[#0c101a] px-3 py-1 font-semibold text-zinc-300"
+                  >
+                    <CalendarClock className="h-3.5 w-3.5 text-cyan-400" />
+                    <span>
+                      {seasonInfo.label} • Cutoff in {countdownText}
+                    </span>
+                  </Badge>
+                </div>
+              )}
+            </header>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Button
                 type="button"
+                variant="outline"
                 onClick={() => {
                   setInspectedTierId(null);
                   setViewMode("divisions");
                 }}
-                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                  viewMode === "divisions" || viewMode === "inspect-tier"
-                    ? "bg-[#22d3ee] text-[#041820] font-bold shadow-sm"
-                    : "text-zinc-400 hover:text-white"
-                }`}
+                className="rounded-xl border-zinc-800 bg-[#0c101a] text-xs text-zinc-300 hover:text-white cursor-pointer"
               >
-                All 6 Leagues
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setInspectedTierId(null);
-                  setViewMode("my-league");
-                }}
-                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                  viewMode === "my-league"
-                    ? "bg-[#22d3ee] text-[#041820] font-bold shadow-sm"
-                    : "text-zinc-400 hover:text-white"
-                }`}
-              >
-                {leagueData?.calibration.calibrated
-                  ? "My Weekly Leaderboard"
-                  : "Calibration"}
-              </button>
-            </div>
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Back to Leagues</span>
+              </Button>
 
-            {seasonInfo && (
-              <div className="flex items-center gap-2 text-xs">
+              {seasonInfo && (
                 <Badge
                   variant="outline"
-                  className="rounded-full border-zinc-800 bg-[#0c101a] px-3 py-1 text-zinc-300 font-semibold"
+                  className="rounded-full border-zinc-800 bg-[#0c101a] px-3 py-1 text-xs font-semibold text-zinc-300"
                 >
                   <CalendarClock className="h-3.5 w-3.5 text-cyan-400" />
                   <span>
                     {seasonInfo.label} • Cutoff in {countdownText}
                   </span>
                 </Badge>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
 
           {isLoading ? (
             <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-zinc-800/80 bg-[#0c101a] py-20 text-xs text-zinc-400">
@@ -347,18 +351,6 @@ export const LeaguesPage: React.FC = () => {
             </div>
           ) : viewMode === "inspect-tier" && inspectedTierId ? (
             <div className="space-y-5">
-              <div className="flex items-center justify-between gap-3">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setViewMode("divisions")}
-                  className="rounded-xl border-zinc-800 bg-[#0c101a] text-xs text-zinc-300 hover:text-white cursor-pointer"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>Back to All 6 Leagues</span>
-                </Button>
-              </div>
-
               {tierStandingsQuery.isPending ? (
                 <div className="flex items-center justify-center gap-2 rounded-2xl border border-zinc-800/80 bg-[#0c101a] py-16 text-xs text-zinc-400">
                   <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
@@ -388,163 +380,8 @@ export const LeaguesPage: React.FC = () => {
                 </>
               ) : null}
             </div>
-          ) : viewMode === "divisions" ? (
-            <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
-              <div className="min-w-0 lg:col-span-7 xl:col-span-8">
-                <DivisionsOverviewPanel
-                  divisions={divisions}
-                  calibrated={Boolean(leagueData?.calibration.calibrated)}
-                  summary={uiSummary}
-                  currentTier={currentUiTier}
-                  needsWeeklyMatchForLeaderboard={Boolean(
-                    leagueData?.needsWeeklyMatchForCohort
-                  )}
-                  placementGamesPlayed={leagueData?.calibration.placementGamesPlayed ?? 0}
-                  placementGamesRequired={
-                    leagueData?.calibration.placementGamesRequired ?? 5
-                  }
-                  leagueRating={leagueData?.calibration.leagueRating ?? 1000}
-                  isAuthenticated={isAuthenticated}
-                  onSelectTier={handleSelectTier}
-                  onPlayMatch={handlePlayLeagueMatch}
-                  onSignIn={() => navigate("/signin")}
-                />
-              </div>
-
-              <div className="min-w-0 lg:col-span-5 xl:col-span-4 lg:sticky lg:top-6">
-                <LeagueStatusSidebar
-                  summary={uiSummary}
-                  standings={uiStandings}
-                  currentTier={currentUiTier}
-                  calibration={leagueData?.calibration ?? null}
-                  seasonLabel={seasonInfo?.label}
-                  isAuthenticated={isAuthenticated}
-                  needsWeeklyMatchForLeaderboard={Boolean(
-                    leagueData?.needsWeeklyMatchForCohort
-                  )}
-                  currentUserAvatarUrl={avatarUrl}
-                  onViewFullStandings={() => {
-                    setInspectedTierId(null);
-                    setViewMode("my-league");
-                  }}
-                  onPlayMatch={handlePlayLeagueMatch}
-                  onSignIn={() => navigate("/signin")}
-                />
-              </div>
-            </div>
-          ) : !isAuthenticated ? (
-            <div className="space-y-6">
-              <LeagueCalibrationCard
-                calibration={{
-                  calibrated: false,
-                  placementGamesPlayed: 0,
-                  placementGamesRequired: 5,
-                  remainingGames: 5,
-                  leagueRating: 1000,
-                  ratingDeviation: 220,
-                  calibratedLr: null,
-                  calibratedAt: null,
-                  assignedTierId: null,
-                  peakTierId: null,
-                  message: "Play 5 rated games to calibrate your league",
-                }}
-                onPlayRatedMatch={() => navigate("/signin")}
-              />
-              <DivisionsOverviewPanel
-                divisions={divisions}
-                calibrated={false}
-                isAuthenticated={false}
-                onSelectTier={handleSelectTier}
-                onSignIn={() => navigate("/signin")}
-              />
-            </div>
-          ) : leagueData && !leagueData.calibration.calibrated ? (
-            <div className="space-y-6">
-              <LeagueCalibrationCard
-                calibration={leagueData.calibration}
-                onPlayRatedMatch={handlePlayLeagueMatch}
-              />
-              <DivisionsOverviewPanel
-                divisions={divisions}
-                calibrated={false}
-                placementGamesPlayed={leagueData.calibration.placementGamesPlayed}
-                placementGamesRequired={leagueData.calibration.placementGamesRequired}
-                leagueRating={leagueData.calibration.leagueRating}
-                onSelectTier={handleSelectTier}
-                onPlayMatch={handlePlayLeagueMatch}
-              />
-            </div>
-          ) : leagueData && leagueData.currentTier && leagueData.needsWeeklyMatchForCohort ? (
-            <div className="space-y-6">
-              <div className="flex items-center justify-between gap-3">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setViewMode("divisions")}
-                  className="rounded-xl border-zinc-800 bg-[#0c101a] text-xs text-zinc-300 hover:text-white cursor-pointer"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>Back to All 6 Leagues</span>
-                </Button>
-              </div>
-
-              <LeagueHeroCard
-                leagueName={leagueData.currentTier.name}
-                tierId={leagueData.currentTier.id}
-                badgeLabel={leagueData.currentTier.badgeLabel}
-                seasonLabel={leagueData.season.label}
-                promotionCutoffRank={leagueData.currentTier.promotionSlots}
-                onPlayMatch={handlePlayLeagueMatch}
-              />
-
-              <Card className="rounded-2xl border border-cyan-500/30 bg-[#0c101a]/95 py-0 ring-0 shadow-xl">
-                <CardContent className="flex flex-col gap-4 p-6 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="space-y-1">
-                    <div className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-400">
-                      <Shield className="h-4 w-4" />
-                      <span>{leagueData.season.label} Weekly Leaderboard Entry Ready</span>
-                    </div>
-                    <h2 className="text-lg font-bold text-white">
-                      Play 1 rated match to enter this week&apos;s {leagueData.currentTier.name} leaderboard
-                    </h2>
-                    <p className="text-xs text-zinc-400">
-                      Your league tier is preserved across weeks. Complete your first rated PvP game this season to join an active weekly leaderboard and start earning LP.
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    onClick={handlePlayLeagueMatch}
-                    className="h-11 shrink-0 rounded-xl bg-[#22d3ee] px-5 text-xs font-bold text-[#041820] hover:bg-[#38e0fa] cursor-pointer"
-                  >
-                    <Swords className="h-4 w-4" />
-                    <span>Enter Weekly Leaderboard</span>
-                  </Button>
-                </CardContent>
-              </Card>
-
-              <DivisionsOverviewPanel
-                divisions={divisions}
-                calibrated={true}
-                currentTier={currentUiTier}
-                needsWeeklyMatchForLeaderboard={true}
-                onSelectTier={handleSelectTier}
-                onPlayMatch={handlePlayLeagueMatch}
-              />
-            </div>
-          ) : uiSummary ? (
+          ) : viewMode === "my-league" && uiSummary ? (
             <div className="space-y-5">
-              <div className="flex items-center justify-between gap-3">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setViewMode("divisions")}
-                  className="rounded-xl border-zinc-800 bg-[#0c101a] text-xs text-zinc-300 hover:text-white cursor-pointer"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>Back to All 6 Leagues</span>
-                </Button>
-              </div>
-
               <LeagueHeroCard
                 leagueName={uiSummary.leagueName}
                 tierId={uiSummary.tierId}
@@ -572,7 +409,38 @@ export const LeaguesPage: React.FC = () => {
                 currentUserAvatarUrl={avatarUrl}
               />
             </div>
-          ) : null}
+          ) : (
+            <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+              <div className="min-w-0 lg:col-span-7 xl:col-span-8">
+                <DivisionsOverviewPanel
+                  divisions={divisions}
+                  summary={uiSummary}
+                  onSelectTier={handleSelectTier}
+                />
+              </div>
+
+              <div className="min-w-0 lg:col-span-5 xl:col-span-4">
+                <LeagueStatusSidebar
+                  summary={uiSummary}
+                  standings={uiStandings}
+                  currentTier={currentUiTier}
+                  calibration={leagueData?.calibration ?? null}
+                  seasonLabel={seasonInfo?.label}
+                  isAuthenticated={isAuthenticated}
+                  needsWeeklyMatchForLeaderboard={Boolean(
+                    leagueData?.needsWeeklyMatchForCohort
+                  )}
+                  currentUserAvatarUrl={avatarUrl}
+                  onViewFullStandings={() => {
+                    setInspectedTierId(null);
+                    setViewMode("my-league");
+                  }}
+                  onPlayMatch={handlePlayLeagueMatch}
+                  onSignIn={() => navigate("/signin")}
+                />
+              </div>
+            </div>
+          )}
         </main>
       </div>
     </div>

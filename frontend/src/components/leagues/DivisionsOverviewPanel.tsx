@@ -2,17 +2,13 @@ import React from "react";
 import {
   CheckCircle2,
   ChevronRight,
-  Compass,
-  Shield,
   SlidersHorizontal,
   Star,
-  Swords,
   TrendingUp,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
+import { Card } from "@/components/ui/card";
 import {
   Table,
   TableBody,
@@ -28,138 +24,20 @@ import { formatWeeklyLeaderboardName, getLeagueTierTheme } from "./leagueTierThe
 
 interface DivisionsOverviewPanelProps {
   divisions: LeagueDivisionTier[];
-  calibrated: boolean;
   summary?: GoldLeagueSummary | null;
-  currentTier?: LeagueDivisionTier | null;
-  needsWeeklyMatchForLeaderboard?: boolean;
-  placementGamesPlayed?: number;
-  placementGamesRequired?: number;
-  leagueRating?: number;
-  isAuthenticated?: boolean;
   onSelectTier?: (tierId: LeagueTierId) => void;
-  onPlayMatch?: () => void;
-  onSignIn?: () => void;
 }
 
 /**
- * 6-tier stacked Leagues & Divisions overview paired with the League List table.
+ * 6-tier stacked Leagues overview paired with the League List table.
  */
 export const DivisionsOverviewPanel: React.FC<DivisionsOverviewPanelProps> = ({
   divisions,
-  calibrated,
   summary = null,
-  currentTier = null,
-  needsWeeklyMatchForLeaderboard = false,
-  placementGamesPlayed = 0,
-  placementGamesRequired = 5,
-  leagueRating = 1000,
-  isAuthenticated = true,
   onSelectTier,
-  onPlayMatch,
-  onSignIn,
 }) => {
-  const safeRequired = Math.max(1, placementGamesRequired);
-  const safePlayed = Math.min(safeRequired, Math.max(0, placementGamesPlayed));
-  const calibrationPct = Math.round((safePlayed / safeRequired) * 100);
-  const remainingGames = Math.max(0, safeRequired - safePlayed);
-
   return (
     <div className="space-y-6">
-      {/* Page Title & Subtitle */}
-      <header className="space-y-1.5">
-        <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
-          Leagues &amp; Divisions
-        </h1>
-        <p className="max-w-2xl text-xs sm:text-sm leading-relaxed text-zinc-400">
-          Climb through competitive leagues, track your weekly leaderboard standing, and
-          compete for LP promotion across all 6 skill tiers.
-        </p>
-      </header>
-
-      {/* Compact Calibration Banner when player has not completed 5 League matches */}
-      {!calibrated && (
-        <Card className="rounded-2xl border border-cyan-500/30 bg-[#0c101a]/95 py-0 ring-0 shadow-xl">
-          <CardContent className="flex flex-col gap-4 p-4 sm:p-5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 flex-1 space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge
-                  variant="outline"
-                  className="rounded-full border-cyan-500/40 bg-cyan-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-cyan-300"
-                >
-                  <Compass className="h-3 w-3" />
-                  <span>League Calibration</span>
-                </Badge>
-                <span className="text-xs font-semibold text-zinc-300 tabular-nums">
-                  {safePlayed} / {safeRequired} Games • {leagueRating.toLocaleString("en-US")} LR
-                </span>
-              </div>
-              <p className="text-xs text-zinc-400 leading-relaxed">
-                Complete {safeRequired} rated League matches to calibrate into Bronze, Silver,
-                Gold, or Diamond using dedicated League Rating (LR) &amp; Weekly Leaderboard LP.
-              </p>
-              <Progress
-                value={calibrationPct}
-                aria-label="League calibration progress"
-                className="h-1.5 bg-zinc-800/90"
-                indicatorClassName="rounded-full bg-gradient-to-r from-cyan-500 to-emerald-400"
-              />
-            </div>
-
-            {isAuthenticated && onPlayMatch ? (
-              <Button
-                type="button"
-                onClick={onPlayMatch}
-                className="h-10 shrink-0 rounded-xl bg-[#22d3ee] px-4 text-xs font-bold text-[#041820] shadow-[0_0_20px_-4px_rgba(34,211,238,0.45)] hover:bg-[#38e0fa] cursor-pointer"
-              >
-                <Swords className="h-4 w-4" />
-                <span>
-                  {remainingGames === 1
-                    ? "Play Final Match"
-                    : `Play Calibration Match (${remainingGames} left)`}
-                </span>
-              </Button>
-            ) : !isAuthenticated && onSignIn ? (
-              <Button
-                type="button"
-                onClick={onSignIn}
-                className="h-10 shrink-0 rounded-xl bg-[#22d3ee] px-4 text-xs font-bold text-[#041820] hover:bg-[#38e0fa] cursor-pointer"
-              >
-                <span>Sign In to Calibrate</span>
-              </Button>
-            ) : null}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Compact Weekly Leaderboard Entry Banner when calibrated but not yet entered this week */}
-      {calibrated && needsWeeklyMatchForLeaderboard && currentTier && (
-        <Card className="rounded-2xl border border-cyan-500/30 bg-[#0c101a]/95 py-0 ring-0 shadow-xl">
-          <CardContent className="flex flex-col gap-3 p-4 sm:p-5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="space-y-1">
-              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-400">
-                <Shield className="h-4 w-4" />
-                <span>Weekly Leaderboard Entry Ready</span>
-              </div>
-              <p className="text-xs text-zinc-300">
-                Play 1 rated League match this week to enter your{" "}
-                <span className="font-bold text-white">{currentTier.name}</span> weekly
-                leaderboard and start earning LP.
-              </p>
-            </div>
-            {onPlayMatch ? (
-              <Button
-                type="button"
-                onClick={onPlayMatch}
-                className="h-10 shrink-0 rounded-xl bg-[#22d3ee] px-4 text-xs font-bold text-[#041820] hover:bg-[#38e0fa] cursor-pointer"
-              >
-                <Swords className="h-4 w-4" />
-                <span>Enter Weekly Leaderboard</span>
-              </Button>
-            ) : null}
-          </CardContent>
-        </Card>
-      )}
-
       {/* All 6 Leagues Stacked Vertically (Grandmaster -> Bronze) */}
       <div className="space-y-3.5">
         {divisions.map((tier) => {
