@@ -10,6 +10,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemGroup,
+  ItemMedia,
+  ItemTitle,
+} from "@/components/ui/item";
+import {
   Table,
   TableBody,
   TableCell,
@@ -29,7 +38,7 @@ interface DivisionsOverviewPanelProps {
 }
 
 /**
- * 6-tier stacked Leagues overview paired with the League List table.
+ * 6-tier stacked Leagues overview and League List table composed with shadcn Card, Item, and Table.
  */
 export const DivisionsOverviewPanel: React.FC<DivisionsOverviewPanelProps> = ({
   divisions,
@@ -39,7 +48,7 @@ export const DivisionsOverviewPanel: React.FC<DivisionsOverviewPanelProps> = ({
   return (
     <div className="space-y-6">
       {/* All 6 Leagues Stacked Vertically (Grandmaster -> Bronze) */}
-      <div className="space-y-3.5">
+      <ItemGroup className="gap-3.5">
         {divisions.map((tier) => {
           const theme = getLeagueTierTheme(tier.id);
           const TierIcon = theme.Icon;
@@ -52,35 +61,38 @@ export const DivisionsOverviewPanel: React.FC<DivisionsOverviewPanelProps> = ({
               : `Top ${tier.promotionSlots} Promote (LP)`;
 
           return (
-            <div
+            <Item
               key={tier.id}
+              role="listitem"
+              variant="league"
+              size="lg"
               onClick={() => onSelectTier?.(tier.id)}
               className={cn(
-                "group relative flex flex-col gap-4 rounded-2xl border transition-all sm:flex-row sm:items-center sm:justify-between",
+                "flex-col items-start transition-all sm:flex-row sm:flex-nowrap sm:items-center sm:justify-between",
                 onSelectTier && "cursor-pointer",
                 isCurrent
                   ? cn("p-5 sm:p-6", theme.currentCardClass)
-                  : "border-zinc-800/85 bg-[#0d121d]/95 px-5 py-4 sm:px-6 sm:py-5 hover:border-zinc-700/90 hover:bg-[#111726]"
+                  : "hover:border-zinc-700/90 hover:bg-[#111726]"
               )}
             >
-              {/* Left Tier Icon + Title + LR/LP Info */}
-              <div className="flex min-w-0 items-center gap-4">
-                <div
+              <div className="flex min-w-0 flex-1 items-center gap-4">
+                <ItemMedia
+                  variant="tile"
                   className={cn(
-                    "flex shrink-0 items-center justify-center border transition-transform group-hover:scale-[1.03]",
-                    isCurrent ? "h-14 w-14 rounded-2xl" : "h-12 w-12 rounded-xl",
+                    "transition-transform group-hover/item:scale-[1.03]",
+                    isCurrent ? "size-14 rounded-2xl" : "size-12 rounded-xl",
                     theme.iconBoxClass
                   )}
                 >
                   <TierIcon className={isCurrent ? "h-7 w-7" : "h-5 w-5"} />
-                </div>
+                </ItemMedia>
 
-                <div className="min-w-0">
+                <ItemContent className="min-w-0 gap-1">
                   {isCurrent && (
                     <Badge
                       variant="outline"
                       className={cn(
-                        "mb-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider",
+                        "mb-0.5 h-auto px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider",
                         theme.currentPillClass
                       )}
                     >
@@ -89,9 +101,9 @@ export const DivisionsOverviewPanel: React.FC<DivisionsOverviewPanelProps> = ({
                     </Badge>
                   )}
 
-                  <h2
+                  <ItemTitle
                     className={cn(
-                      "truncate font-extrabold tracking-tight text-white",
+                      "w-full truncate font-extrabold tracking-tight text-white",
                       isCurrent ? "text-xl sm:text-2xl" : "text-base sm:text-lg"
                     )}
                   >
@@ -102,15 +114,20 @@ export const DivisionsOverviewPanel: React.FC<DivisionsOverviewPanelProps> = ({
                             : "Weekly Leaderboard"
                         }`
                       : tier.name}
-                  </h2>
+                  </ItemTitle>
 
-                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                  <ItemDescription className="line-clamp-none flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                     <TrendingUp
                       className={cn("h-3.5 w-3.5 shrink-0", theme.accentTextClass)}
                     />
                     {activeSummary ? (
                       <>
-                        <span className="font-bold text-white tabular-nums">
+                        <span
+                          className={cn(
+                            "font-bold tabular-nums",
+                            theme.accentTextClass
+                          )}
+                        >
                           {activeSummary.lp.toLocaleString("en-US")} LP
                         </span>
                         <span className="text-zinc-500">•</span>
@@ -122,7 +139,7 @@ export const DivisionsOverviewPanel: React.FC<DivisionsOverviewPanelProps> = ({
                       </>
                     ) : (
                       <>
-                        <span className="font-semibold text-zinc-200">
+                        <span className={cn("font-semibold", theme.accentTextClass)}>
                           {tier.lrBracket}
                         </span>
                         <span className="text-zinc-600">•</span>
@@ -133,39 +150,42 @@ export const DivisionsOverviewPanel: React.FC<DivisionsOverviewPanelProps> = ({
                         </span>
                       </>
                     )}
-                  </div>
-                </div>
+                  </ItemDescription>
+                </ItemContent>
               </div>
 
-              {/* Right CTA Button */}
               {onSelectTier ? (
-                <Button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectTier(tier.id);
-                  }}
-                  className={cn(
-                    "shrink-0 cursor-pointer transition",
-                    isCurrent
-                      ? "h-11 rounded-xl bg-[#22d3ee] px-5 text-xs sm:text-sm font-bold text-[#041820] shadow-[0_0_24px_-4px_rgba(34,211,238,0.5)] hover:bg-[#38e0fa]"
-                      : "h-9 rounded-xl border border-zinc-700/80 bg-[#151b29] px-3.5 text-xs font-semibold text-zinc-200 hover:border-zinc-600 hover:bg-[#1c2436] hover:text-white"
-                  )}
-                >
-                  <span>
-                    {isCurrent
-                      ? activeSummary
-                        ? "View Weekly Standings"
-                        : "View League Details"
-                      : "View Weekly Leaderboard"}
-                  </span>
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </Button>
+                <ItemActions className="w-full shrink-0 justify-end sm:w-auto">
+                  <Button
+                    type="button"
+                    variant={isCurrent ? "cyan" : "leagueOutline"}
+                    size={isCurrent ? "lg" : "sm"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectTier(tier.id);
+                    }}
+                    className={cn(
+                      "cursor-pointer",
+                      isCurrent
+                        ? "h-11 sm:h-12 rounded-xl px-5 text-xs sm:text-sm"
+                        : "h-9 rounded-lg px-3.5 text-xs"
+                    )}
+                  >
+                    <span>
+                      {isCurrent
+                        ? activeSummary
+                          ? "View Weekly Standings"
+                          : "View League Details"
+                        : "View Weekly Leaderboard"}
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </Button>
+                </ItemActions>
               ) : null}
-            </div>
+            </Item>
           );
         })}
-      </div>
+      </ItemGroup>
 
       {/* League List Summary Table */}
       <section className="space-y-3 pt-1">
@@ -179,7 +199,7 @@ export const DivisionsOverviewPanel: React.FC<DivisionsOverviewPanelProps> = ({
           <span className="text-xs text-zinc-400">6 Competitive Tiers</span>
         </div>
 
-        <Card className="overflow-hidden rounded-2xl border border-zinc-800/80 bg-[#0c101a]/95 py-0 gap-0 ring-0 shadow-xl">
+        <Card variant="league" className="gap-0 bg-[#0c101a]/95 py-0 shadow-xl">
           <Table>
             <TableHeader>
               <TableRow className="border-zinc-800/80 bg-[#0e131f] hover:bg-[#0e131f]">
@@ -213,6 +233,7 @@ export const DivisionsOverviewPanel: React.FC<DivisionsOverviewPanelProps> = ({
                 return (
                   <TableRow
                     key={tier.id}
+                    data-state={isCurrent ? "selected" : undefined}
                     onClick={() => onSelectTier?.(tier.id)}
                     className={cn(
                       "border-zinc-800/60 transition-colors",
@@ -245,7 +266,12 @@ export const DivisionsOverviewPanel: React.FC<DivisionsOverviewPanelProps> = ({
                       </div>
                     </TableCell>
 
-                    <TableCell className="py-3.5 px-3 text-xs sm:text-sm font-medium text-zinc-200 tabular-nums">
+                    <TableCell
+                      className={cn(
+                        "py-3.5 px-3 text-xs sm:text-sm font-medium tabular-nums",
+                        isCurrent ? theme.accentTextClass : "text-zinc-200"
+                      )}
+                    >
                       {tier.lrBracket}
                     </TableCell>
 
@@ -257,7 +283,7 @@ export const DivisionsOverviewPanel: React.FC<DivisionsOverviewPanelProps> = ({
                       <Badge
                         variant="outline"
                         className={cn(
-                          "rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider",
+                          "h-auto px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider",
                           theme.badgeClass
                         )}
                       >

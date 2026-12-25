@@ -41,11 +41,16 @@ const itemVariants = cva(
         default: "border-transparent",
         outline: "border-border",
         muted: "border-transparent bg-muted/50",
+        league: "rounded-2xl border-zinc-800/85 bg-[#0d121d]/95",
+        standing: "rounded-xl border-zinc-800/70 bg-[#080b12]",
+        standingYou:
+          "rounded-xl border-cyan-400/45 bg-[#0c2633]/90 shadow-[0_0_16px_-6px_rgba(34,211,238,0.4)]",
       },
       size: {
         default: "gap-2.5 px-3 py-2.5",
+        lg: "gap-4 px-5 py-4 sm:px-6 sm:py-5",
         sm: "gap-2.5 px-3 py-2.5",
-        xs: "gap-2 px-2.5 py-2 in-data-[slot=dropdown-menu-content]:p-0 in-data-[slot=menu-content]:p-0",
+        xs: "gap-2 px-3 py-2 in-data-[slot=dropdown-menu-content]:p-0 in-data-[slot=menu-content]:p-0",
       },
     },
     defaultVariants: {
@@ -84,6 +89,7 @@ const itemMediaVariants = cva(
         icon: "[&_svg:not([class*='size-'])]:size-4",
         image:
           "size-10 overflow-hidden rounded-sm group-data-[size=sm]/item:size-8 group-data-[size=xs]/item:size-6 [&_img]:size-full [&_img]:object-cover",
+        tile: "size-12 rounded-xl border group-data-[size=lg]/item:size-12",
       },
     },
     defaultVariants: {

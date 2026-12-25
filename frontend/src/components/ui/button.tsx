@@ -18,6 +18,9 @@ const buttonVariants = cva(
         destructive:
           "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
         link: "text-primary underline-offset-4 hover:underline",
+        cyan: "bg-[#22d3ee] font-bold text-[#041820] shadow-[0_0_24px_-4px_rgba(34,211,238,0.5)] hover:bg-[#38e0fa]",
+        leagueOutline:
+          "border-zinc-700/80 bg-[#151b29] font-semibold text-zinc-200 hover:border-zinc-600 hover:bg-[#1c2436] hover:text-white",
       },
       size: {
         default:

@@ -11,6 +11,7 @@ import { LeagueStandingsTable } from "@/components/leagues/LeagueStandingsTable"
 import { LeagueStatusSidebar } from "@/components/leagues/LeagueStatusSidebar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   mapApiDivisionsToUi,
   type GoldLeagueSummary,
@@ -273,35 +274,8 @@ export const LeaguesPage: React.FC = () => {
           </div>
         </header>
 
-        <main className="relative z-10 w-full max-w-[1680px] space-y-6 p-4 sm:p-5 lg:px-6 lg:py-6">
-          {/* Top Page Header & Season Timer */}
-          {viewMode === "divisions" ? (
-            <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-              <div className="space-y-1">
-                <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
-                  Leagues
-                </h1>
-                <p className="max-w-2xl text-xs sm:text-sm leading-relaxed text-zinc-400">
-                  Climb through competitive leagues, track your weekly leaderboard
-                  standing, and compete for LP promotion across all 6 skill tiers.
-                </p>
-              </div>
-
-              {seasonInfo && (
-                <div className="flex shrink-0 items-center gap-2 text-xs">
-                  <Badge
-                    variant="outline"
-                    className="rounded-full border-zinc-800 bg-[#0c101a] px-3 py-1 font-semibold text-zinc-300"
-                  >
-                    <CalendarClock className="h-3.5 w-3.5 text-cyan-400" />
-                    <span>
-                      {seasonInfo.label} • Cutoff in {countdownText}
-                    </span>
-                  </Badge>
-                </div>
-              )}
-            </header>
-          ) : (
+        <main className="relative z-10 w-full max-w-[1680px] space-y-5 p-4 sm:p-5 lg:px-6 lg:py-6">
+          {viewMode !== "divisions" && (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <Button
                 type="button"
@@ -319,7 +293,7 @@ export const LeaguesPage: React.FC = () => {
               {seasonInfo && (
                 <Badge
                   variant="outline"
-                  className="rounded-full border-zinc-800 bg-[#0c101a] px-3 py-1 text-xs font-semibold text-zinc-300"
+                  className="h-auto rounded-full border-zinc-800 bg-[#0c101a] px-3 py-1 text-xs font-semibold text-zinc-300"
                 >
                   <CalendarClock className="h-3.5 w-3.5 text-cyan-400" />
                   <span>
@@ -331,31 +305,37 @@ export const LeaguesPage: React.FC = () => {
           )}
 
           {isLoading ? (
-            <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-zinc-800/80 bg-[#0c101a] py-20 text-xs text-zinc-400">
-              <Loader2 className="h-5 w-5 animate-spin text-cyan-400" />
-              <span>Loading competitive league ladder...</span>
-            </div>
+            <Card variant="status" className="py-20">
+              <CardContent className="flex items-center justify-center gap-2.5 text-xs text-zinc-400">
+                <Loader2 className="h-5 w-5 animate-spin text-cyan-400" />
+                <span>Loading competitive league ladder...</span>
+              </CardContent>
+            </Card>
           ) : errorMessage ? (
-            <div className="rounded-2xl border border-rose-500/35 bg-rose-500/10 p-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-rose-300">
-              <span>{errorMessage}</span>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() =>
-                  void (isAuthenticated ? myLeagueQuery.refetch() : divisionsQuery.refetch())
-                }
-                className="border-rose-500/40 bg-rose-500/15 text-rose-100 hover:bg-rose-500/25 cursor-pointer"
-              >
-                Retry
-              </Button>
-            </div>
+            <Card variant="status" className="border-rose-500/35 bg-rose-500/10 py-6">
+              <CardContent className="flex flex-col items-center justify-between gap-3 text-xs text-rose-300 sm:flex-row">
+                <span>{errorMessage}</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    void (isAuthenticated ? myLeagueQuery.refetch() : divisionsQuery.refetch())
+                  }
+                  className="border-rose-500/40 bg-rose-500/15 text-rose-100 hover:bg-rose-500/25 cursor-pointer"
+                >
+                  Retry
+                </Button>
+              </CardContent>
+            </Card>
           ) : viewMode === "inspect-tier" && inspectedTierId ? (
             <div className="space-y-5">
               {tierStandingsQuery.isPending ? (
-                <div className="flex items-center justify-center gap-2 rounded-2xl border border-zinc-800/80 bg-[#0c101a] py-16 text-xs text-zinc-400">
-                  <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
-                  <span>Loading standings...</span>
-                </div>
+                <Card variant="status" className="py-16">
+                  <CardContent className="flex items-center justify-center gap-2 text-xs text-zinc-400">
+                    <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+                    <span>Loading standings...</span>
+                  </CardContent>
+                </Card>
               ) : tierStandingsQuery.data ? (
                 <>
                   <LeagueHeroCard
@@ -411,7 +391,31 @@ export const LeaguesPage: React.FC = () => {
             </div>
           ) : (
             <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
-              <div className="min-w-0 lg:col-span-7 xl:col-span-8">
+              <div className="min-w-0 space-y-6 lg:col-span-7 xl:col-span-8">
+                <header className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
+                      Leagues
+                    </h1>
+
+                    {seasonInfo && (
+                      <Badge
+                        variant="outline"
+                        className="h-auto rounded-full border-zinc-800 bg-[#0c101a] px-3 py-1 text-xs font-semibold text-zinc-300"
+                      >
+                        <CalendarClock className="h-3.5 w-3.5 text-cyan-400" />
+                        <span>
+                          {seasonInfo.label} • Cutoff in {countdownText}
+                        </span>
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="max-w-2xl text-xs sm:text-sm leading-relaxed text-zinc-400">
+                    Climb through competitive leagues, track your weekly leaderboard
+                    standing, and compete for LP promotion across all 6 skill tiers.
+                  </p>
+                </header>
+
                 <DivisionsOverviewPanel
                   divisions={divisions}
                   summary={uiSummary}
