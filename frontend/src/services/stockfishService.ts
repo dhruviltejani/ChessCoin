@@ -113,6 +113,17 @@ interface PvEntry {
   isBound: boolean;
 }
 
+export type EngineLoadStatus = "idle" | "downloading" | "ready" | "fallback";
+
+export interface EngineLoadState {
+  status: EngineLoadStatus;
+  percent: number;
+  loadedBytes: number;
+  totalBytes: number;
+  speedText?: string;
+  etaText?: string;
+}
+
 interface SearchOutcome {
   eval: StockfishEvaluation;
   fromEngine: boolean;
@@ -131,6 +142,10 @@ interface ActiveSearch {
 
 const DEFAULT_ANALYSIS_NODES = 120_000;
 const DEFAULT_SEARCH_TIMEOUT_MS = 10_000;
+const WASM_INIT_TIMEOUT_MS = 45_000;
+const ASM_INIT_TIMEOUT_MS = 20_000;
+const LITE_WASM_BYTES = 1_845_971;
+const ASM_JS_BYTES = 3_155_627;
 const STANDARD_START_FEN = new Chess().fen();
 
 function isIrreversibleSan(san: string): boolean {
@@ -174,7 +189,6 @@ function normalizeEvalToWhite(
 class StockfishManager {
   private worker: Worker | null = null;
   public isReady = false;
-  private usingWasm = true;
   private fallbackEnabled = false;
   private evalQueue: Promise<void> = Promise.resolve();
   private activeSearch: ActiveSearch | null = null;
@@ -182,33 +196,211 @@ class StockfishManager {
   private currentMultiPv = 1;
   private readyResolvers: ((ready: boolean) => void)[] = [];
   private evalCache = new Map<string, StockfishEvaluation>();
+  private initPromise: Promise<boolean> | null = null;
+  private activeProgressPort: MessagePort | null = null;
+  private loadState: EngineLoadState = {
+    status: "idle",
+    percent: 0,
+    loadedBytes: 0,
+    totalBytes: 0,
+  };
+  private loadListeners = new Set<(state: EngineLoadState) => void>();
 
   constructor() {
-    this.initWorker("/stockfish-19-lite-single.js", true);
+    // Lazy initialization: Stockfish WASM is downloaded and booted on first analysis request.
   }
 
-  private initWorker(scriptPath: string, isWasm: boolean) {
+  public getEngineLoadState(): EngineLoadState {
+    return this.loadState;
+  }
+
+  public subscribeEngineLoad(listener: (state: EngineLoadState) => void): () => void {
+    this.loadListeners.add(listener);
+    listener(this.loadState);
+    return () => {
+      this.loadListeners.delete(listener);
+    };
+  }
+
+  private setLoadState(next: EngineLoadState): void {
+    this.loadState = next;
+    for (const listener of [...this.loadListeners]) {
+      listener(next);
+    }
+  }
+
+  private closeProgressPort(): void {
+    if (this.activeProgressPort) {
+      try {
+        this.activeProgressPort.onmessage = null;
+        this.activeProgressPort.close();
+      } catch {
+        // Ignore port cleanup errors
+      }
+      this.activeProgressPort = null;
+    }
+  }
+
+  public ensureInitialized(): Promise<boolean> {
+    if (this.fallbackEnabled) return Promise.resolve(false);
+    if (this.isReady && this.worker) return Promise.resolve(true);
+    if (this.initPromise) return this.initPromise;
+
+    const pending = this.initWorkerWithProgress("/stockfish-19-lite-single.js", true).finally(() => {
+      if (this.initPromise === pending) {
+        this.initPromise = null;
+      }
+    });
+    this.initPromise = pending;
+    return pending;
+  }
+
+  private initWorkerWithProgress(scriptPath: string, isWasm: boolean): Promise<boolean> {
     if (typeof window === "undefined") {
       this.fallbackEnabled = true;
-      return;
+      this.setLoadState({
+        status: "fallback",
+        percent: 100,
+        loadedBytes: 0,
+        totalBytes: 0,
+      });
+      return Promise.resolve(false);
     }
 
-    try {
-      this.usingWasm = isWasm;
+    this.closeProgressPort();
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+    }
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const expectedBytes = isWasm ? LITE_WASM_BYTES : ASM_JS_BYTES;
+
       this.isReady = false;
       this.currentMultiPv = 1;
-      this.worker = new Worker(scriptPath);
-      this.worker.onmessage = (e) => this.handleWorkerMessage(e.data);
-      this.worker.onerror = () => {
-        if (this.usingWasm) {
-          console.warn("Stockfish 19 WASM worker failed, falling back to asm.js worker.");
-          this.worker?.terminate();
-          this.initWorker("/stockfish-19-asm.js", false);
+      this.setLoadState({
+        status: "downloading",
+        percent: 0,
+        loadedBytes: 0,
+        totalBytes: expectedBytes,
+      });
+
+      const finish = (ready: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        this.closeProgressPort();
+        this.flushReadyWaiters(ready);
+        resolve(ready);
+      };
+
+      const fallbackOrFail = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        this.closeProgressPort();
+        if (this.worker === worker) {
+          this.worker.terminate();
+          this.worker = null;
+        } else {
+          worker.terminate();
+        }
+        if (isWasm) {
+          console.warn("Stockfish 19 WASM worker failed or timed out, falling back to asm.js worker.");
+          void this.initWorkerWithProgress("/stockfish-19-asm.js", false).then(resolve);
         } else {
           console.warn("Stockfish worker error, using tactical fallback evaluator.");
           this.fallbackEnabled = true;
+          this.setLoadState({
+            status: "fallback",
+            percent: 100,
+            loadedBytes: 0,
+            totalBytes: 0,
+          });
           this.flushReadyWaiters(false);
+          resolve(false);
         }
+      };
+
+      let worker: Worker;
+      try {
+        worker = new Worker(scriptPath);
+      } catch {
+        if (isWasm) {
+          void this.initWorkerWithProgress("/stockfish-19-asm.js", false).then(resolve);
+        } else {
+          this.fallbackEnabled = true;
+          this.setLoadState({
+            status: "fallback",
+            percent: 100,
+            loadedBytes: 0,
+            totalBytes: 0,
+          });
+          this.flushReadyWaiters(false);
+          resolve(false);
+        }
+        return;
+      }
+
+      this.worker = worker;
+
+      if (isWasm && typeof MessageChannel !== "undefined") {
+        try {
+          const channel = new MessageChannel();
+          this.activeProgressPort = channel.port1;
+          channel.port1.onmessage = (ev: MessageEvent) => {
+            if (settled || this.isReady) return;
+            const data = ev.data as {
+              percent?: number;
+              loaded?: number;
+              total?: number;
+              speedText?: string;
+              etaText?: string;
+            } | null;
+            if (!data) return;
+            const rawPercent = typeof data.percent === "number" ? data.percent : 0;
+            const totalBytes = typeof data.total === "number" && data.total > 0 ? data.total : expectedBytes;
+            const loadedBytes = typeof data.loaded === "number" ? data.loaded : 0;
+            this.setLoadState({
+              status: "downloading",
+              percent: Math.min(99, Math.max(0, Math.round(rawPercent * 100))),
+              loadedBytes,
+              totalBytes,
+              speedText: data.speedText,
+              etaText: data.etaText,
+            });
+          };
+          worker.postMessage({ progressPort: channel.port2 }, [channel.port2]);
+        } catch {
+          this.closeProgressPort();
+        }
+      }
+
+      const timeoutMs = isWasm ? WASM_INIT_TIMEOUT_MS : ASM_INIT_TIMEOUT_MS;
+      const timeoutId = setTimeout(() => {
+        if (!this.isReady) {
+          fallbackOrFail();
+        }
+      }, timeoutMs);
+
+      worker.onmessage = (e) => {
+        if (!settled && e.data === "readyok") {
+          this.isReady = true;
+          this.setLoadState({
+            status: "ready",
+            percent: 100,
+            loadedBytes: expectedBytes,
+            totalBytes: expectedBytes,
+          });
+          finish(true);
+          return;
+        }
+        this.handleWorkerMessage(e.data);
+      };
+
+      worker.onerror = () => {
+        fallbackOrFail();
       };
 
       this.sendCommand("uci");
@@ -218,14 +410,7 @@ class StockfishManager {
       this.sendCommand("setoption name Skill Level value 20");
       this.sendCommand("isready");
       this.sendCommand("ucinewgame");
-    } catch {
-      if (isWasm) {
-        this.initWorker("/stockfish-19-asm.js", false);
-      } else {
-        this.fallbackEnabled = true;
-        this.flushReadyWaiters(false);
-      }
-    }
+    });
   }
 
   private flushReadyWaiters(ready: boolean) {
@@ -235,24 +420,21 @@ class StockfishManager {
   }
 
   private waitForReady(timeoutMs = 5000): Promise<boolean> {
-    if (this.fallbackEnabled || !this.worker) return Promise.resolve(false);
-    if (this.isReady) return Promise.resolve(true);
+    if (this.fallbackEnabled) return Promise.resolve(false);
+    if (this.isReady && this.worker) return Promise.resolve(true);
+    if (!this.worker || this.initPromise) return this.ensureInitialized();
 
     return new Promise<boolean>((resolve) => {
+      const onReady = (ready: boolean) => {
+        clearTimeout(timer);
+        resolve(ready);
+      };
       const timer = setTimeout(() => {
-        if (!this.isReady && this.usingWasm) {
-          this.worker?.terminate();
-          this.initWorker("/stockfish-19-asm.js", false);
-          setTimeout(() => resolve(this.isReady), 2500);
-          return;
-        }
+        this.readyResolvers = this.readyResolvers.filter((fn) => fn !== onReady);
         resolve(this.isReady);
       }, timeoutMs);
 
-      this.readyResolvers.push((ready) => {
-        clearTimeout(timer);
-        resolve(ready);
-      });
+      this.readyResolvers.push(onReady);
     });
   }
 
@@ -557,6 +739,11 @@ class StockfishManager {
     const total = moves.length;
     if (total === 0) {
       return { engineDepth: 12, whiteAccuracy: 100, blackAccuracy: 100, moves: [] };
+    }
+
+    await this.ensureInitialized();
+    if (isCancelled?.()) {
+      return { engineDepth: 12, whiteAccuracy: 100, blackAccuracy: 100, moves };
     }
 
     const initialFen = params.initialFen?.trim() || STANDARD_START_FEN;

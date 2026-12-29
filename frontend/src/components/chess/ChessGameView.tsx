@@ -15,6 +15,7 @@ import {
   stockfish,
   classifyMove,
   calculateGameAccuracy,
+  type EngineLoadState,
   type StockfishEvaluation,
   type EvaluatedMove,
 } from "../../services/stockfishService";
@@ -148,6 +149,19 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
     completed: number;
     total: number;
   } | null>(null);
+  const [engineLoadState, setEngineLoadState] = useState<EngineLoadState>(() =>
+    stockfish.getEngineLoadState()
+  );
+
+  useEffect(() => {
+    return stockfish.subscribeEngineLoad(setEngineLoadState);
+  }, []);
+
+  useEffect(() => {
+    if (!isReplayMode && selectedBot) {
+      void chessBotEngine.ensureInitialized();
+    }
+  }, [isReplayMode, selectedBot]);
 
   // 2. Move history and review navigation state
   const [moveHistory, setMoveHistory] = useState<EvaluatedMove[]>(
@@ -1740,6 +1754,7 @@ export const ChessGameView: React.FC<ChessGameViewProps> = ({
             blackName={blackDisplayName}
             gameResult={gameResult}
             analysisProgress={analysisProgress}
+            engineLoadState={engineLoadState}
             engineDepth={analysisEngineDepth}
             rightColumnHeight={playLayout.rightColumnHeight}
             playbackControls={{

@@ -134,43 +134,108 @@ class ChessBotEngine {
   private queue: Promise<void> = Promise.resolve();
   private activeLineHandler: ((line: string) => void) | null = null;
   private readyResolvers: (() => void)[] = [];
-
-  private usingWasm = true;
+  private initPromise: Promise<boolean> | null = null;
 
   constructor() {
-    this.initWorker("/stockfish-19-lite-single.js", true);
+    // Lazy initialization: Stockfish bot worker loads only when a bot game begins.
   }
 
-  private initWorker(scriptPath: string, isWasm: boolean) {
+  public ensureInitialized(): Promise<boolean> {
+    if (this.fallbackEnabled) return Promise.resolve(false);
+    if (this.isReady && this.worker) return Promise.resolve(true);
+    if (this.initPromise) return this.initPromise;
+
+    const pending = this.startWorker("/stockfish-19-lite-single.js", true).finally(() => {
+      if (this.initPromise === pending) {
+        this.initPromise = null;
+      }
+    });
+    this.initPromise = pending;
+    return pending;
+  }
+
+  private startWorker(scriptPath: string, isWasm: boolean): Promise<boolean> {
     if (typeof window === "undefined") {
       this.fallbackEnabled = true;
-      return;
+      return Promise.resolve(false);
     }
 
-    try {
-      this.usingWasm = isWasm;
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+    }
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
       this.isReady = false;
-      this.worker = new Worker(scriptPath);
-      this.worker.onmessage = (e) => this.handleMessage(e.data);
-      this.worker.onerror = () => {
-        if (this.usingWasm) {
-          this.worker?.terminate();
-          this.initWorker("/stockfish-19-asm.js", false);
+
+      const finish = (ready: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(initTimer);
+        const resolvers = [...this.readyResolvers];
+        this.readyResolvers = [];
+        resolvers.forEach((r) => r());
+        resolve(ready);
+      };
+
+      const fallbackOrFail = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(initTimer);
+        if (this.worker === worker) {
+          this.worker.terminate();
+          this.worker = null;
+        } else {
+          worker.terminate();
+        }
+        if (isWasm) {
+          void this.startWorker("/stockfish-19-asm.js", false).then(resolve);
         } else {
           this.fallbackEnabled = true;
+          const resolvers = [...this.readyResolvers];
+          this.readyResolvers = [];
+          resolvers.forEach((r) => r());
+          resolve(false);
         }
       };
+
+      let worker: Worker;
+      try {
+        worker = new Worker(scriptPath);
+      } catch {
+        if (isWasm) {
+          void this.startWorker("/stockfish-19-asm.js", false).then(resolve);
+        } else {
+          this.fallbackEnabled = true;
+          resolve(false);
+        }
+        return;
+      }
+
+      this.worker = worker;
+      const initTimer = setTimeout(() => {
+        if (!this.isReady) {
+          fallbackOrFail();
+        }
+      }, isWasm ? 30_000 : 15_000);
+
+      worker.onmessage = (e) => {
+        if (!settled && e.data === "readyok") {
+          this.isReady = true;
+          finish(true);
+        }
+        this.handleMessage(e.data);
+      };
+      worker.onerror = () => {
+        fallbackOrFail();
+      };
+
       this.send("uci");
       this.send("setoption name Hash value 16");
       this.send("isready");
       this.send("ucinewgame");
-    } catch {
-      if (isWasm) {
-        this.initWorker("/stockfish-19-asm.js", false);
-      } else {
-        this.fallbackEnabled = true;
-      }
-    }
+    });
   }
 
   private send(cmd: string) {
@@ -194,16 +259,23 @@ class ChessBotEngine {
     }
   }
 
-  private waitForReady(timeoutMs = 3000): Promise<boolean> {
-    if (this.fallbackEnabled || !this.worker) return Promise.resolve(false);
-    if (this.isReady) return Promise.resolve(true);
+  private waitForReady(timeoutMs = 4000): Promise<boolean> {
+    if (this.fallbackEnabled) return Promise.resolve(false);
+    if (this.isReady && this.worker) return Promise.resolve(true);
+    if (!this.worker && !this.initPromise) {
+      void this.ensureInitialized();
+    }
 
     return new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => resolve(this.isReady), timeoutMs);
-      this.readyResolvers.push(() => {
+      const onReady = () => {
         clearTimeout(timer);
-        resolve(true);
-      });
+        resolve(this.isReady);
+      };
+      const timer = setTimeout(() => {
+        this.readyResolvers = this.readyResolvers.filter((fn) => fn !== onReady);
+        resolve(this.isReady);
+      }, timeoutMs);
+      this.readyResolvers.push(onReady);
     });
   }
 
@@ -408,6 +480,9 @@ class ChessBotEngine {
     bot: ChessBot,
     moveHistorySan: string[]
   ): Promise<BotMoveChoice | null> {
+    // Begin lazy WASM download in parallel with opening book / think delay
+    void this.ensureInitialized();
+
     const task = this.queue.then(async () => {
       let chess = new Chess();
       if (moveHistorySan.length > 0) {

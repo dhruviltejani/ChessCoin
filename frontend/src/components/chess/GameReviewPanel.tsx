@@ -8,7 +8,7 @@ import {
   RefreshCw,
   Sparkles,
 } from "lucide-react";
-import type { EvaluatedMove } from "../../services/stockfishService";
+import type { EngineLoadState, EvaluatedMove } from "../../services/stockfishService";
 import PlayerAccuracyCard from "./PlayerAccuracyCard";
 import MoveClassificationCard from "./MoveClassificationCard";
 import NotationLedger from "./NotationLedger";
@@ -32,6 +32,7 @@ interface GameReviewPanelProps {
   blackName: string;
   gameResult: string;
   analysisProgress: { completed: number; total: number } | null;
+  engineLoadState?: EngineLoadState;
   engineDepth?: number | null;
   rightColumnHeight: number | undefined;
   playbackControls: Omit<MovePlaybackControlsProps, "layout">;
@@ -55,6 +56,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
   blackName,
   gameResult,
   analysisProgress,
+  engineLoadState,
   engineDepth,
   rightColumnHeight,
   playbackControls,
@@ -68,6 +70,9 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
 }) => {
   const isAnalyzing = Boolean(
     analysisProgress && analysisProgress.completed < analysisProgress.total
+  );
+  const isDownloadingEngine = Boolean(
+    isAnalyzing && engineLoadState?.status === "downloading"
   );
 
   const activeMove =
@@ -104,6 +109,7 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
           whiteName={whiteName}
           blackName={blackName}
           analysisProgress={analysisProgress}
+          engineLoadState={engineLoadState}
         />
 
         <MoveClassificationCard
@@ -122,19 +128,27 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
                 <span>Start Review</span>
               </button>
 
-              <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400 px-1">
-                <span>
-                  Stockfish 19 NNUE{engineDepth ? ` • d${engineDepth}` : ""}
+              <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-zinc-400 px-1">
+                <span className="truncate">
+                  {isDownloadingEngine && engineLoadState
+                    ? `Downloading Stockfish (${(engineLoadState.loadedBytes / 1_048_576).toFixed(1)}/${(engineLoadState.totalBytes / 1_048_576).toFixed(1)} MB)`
+                    : `Stockfish 19 NNUE${engineDepth ? ` • d${engineDepth}` : ""}`}
                 </span>
                 {onReanalyze && (
                   <button
                     type="button"
                     disabled={isAnalyzing}
                     onClick={onReanalyze}
-                    className="inline-flex items-center gap-1 text-cyan-400 hover:text-cyan-300 font-semibold disabled:opacity-40 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-cyan-400 hover:text-cyan-300 font-semibold disabled:opacity-40 cursor-pointer shrink-0"
                   >
                     <RefreshCw className={`h-3 w-3 ${isAnalyzing ? "animate-spin" : ""}`} />
-                    <span>{isAnalyzing ? "Analyzing..." : "Deep Re-analyze"}</span>
+                    <span>
+                      {isDownloadingEngine
+                        ? "Downloading..."
+                        : isAnalyzing
+                          ? "Analyzing..."
+                          : "Deep Re-analyze"}
+                    </span>
                   </button>
                 )}
               </div>
@@ -162,7 +176,12 @@ export const GameReviewPanel: React.FC<GameReviewPanelProps> = ({
         </button>
 
         <div className="flex items-center gap-1.5 text-[11px] font-mono font-bold">
-          {isAnalyzing && analysisProgress ? (
+          {isDownloadingEngine && engineLoadState ? (
+            <span className="inline-flex items-center gap-1 text-cyan-300">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              <span>Engine {engineLoadState.percent}%</span>
+            </span>
+          ) : isAnalyzing && analysisProgress ? (
             <span className="inline-flex items-center gap-1 text-cyan-300">
               <Loader2 className="h-3 w-3 animate-spin" />
               <span>

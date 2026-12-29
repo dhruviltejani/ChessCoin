@@ -1,5 +1,6 @@
 import React from "react";
 import { Award, Loader2 } from "lucide-react";
+import type { EngineLoadState } from "../../services/stockfishService";
 
 interface PlayerAccuracyCardProps {
   whiteAccuracy: number;
@@ -7,6 +8,7 @@ interface PlayerAccuracyCardProps {
   whiteName?: string;
   blackName?: string;
   analysisProgress?: { completed: number; total: number } | null;
+  engineLoadState?: EngineLoadState;
 }
 
 export const PlayerAccuracyCard: React.FC<PlayerAccuracyCardProps> = ({
@@ -15,10 +17,13 @@ export const PlayerAccuracyCard: React.FC<PlayerAccuracyCardProps> = ({
   whiteName = "Dhruvil",
   blackName = "KnightKing",
   analysisProgress = null,
+  engineLoadState,
 }) => {
   const isAnalyzing = Boolean(analysisProgress && analysisProgress.completed < analysisProgress.total);
-  const progressPct =
-    analysisProgress && analysisProgress.total > 0
+  const isDownloadingEngine = Boolean(isAnalyzing && engineLoadState?.status === "downloading");
+  const progressPct = isDownloadingEngine
+    ? (engineLoadState?.percent ?? 0)
+    : analysisProgress && analysisProgress.total > 0
       ? Math.round((analysisProgress.completed / analysisProgress.total) * 100)
       : 100;
   const advantageDelta = Math.round((whiteAccuracy - blackAccuracy) * 10) / 10;
@@ -32,7 +37,19 @@ export const PlayerAccuracyCard: React.FC<PlayerAccuracyCardProps> = ({
           <Award className="h-3.5 w-3.5 text-cyan-400" />
           <span>Accuracy</span>
         </div>
-        {isAnalyzing && analysisProgress ? (
+        {isDownloadingEngine && engineLoadState ? (
+          <span
+            title={
+              engineLoadState.totalBytes > 0
+                ? `${(engineLoadState.loadedBytes / 1_048_576).toFixed(1)} / ${(engineLoadState.totalBytes / 1_048_576).toFixed(1)} MB`
+                : undefined
+            }
+            className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-cyan-300"
+          >
+            <Loader2 className="h-3 w-3 animate-spin" />
+            <span>Downloading {engineLoadState.percent}%</span>
+          </span>
+        ) : isAnalyzing && analysisProgress ? (
           <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-cyan-300">
             <Loader2 className="h-3 w-3 animate-spin" />
             <span>
