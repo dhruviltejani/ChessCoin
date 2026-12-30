@@ -17,6 +17,7 @@ import {
   type DbTournamentRow,
   type TournamentRecord,
 } from "./tournamentService.js";
+import { createInboxNotificationSafe } from "./inboxService.js";
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -323,17 +324,36 @@ export async function fulfillCheckoutSession(
 
       await client.query("COMMIT");
       const paidInfo = paidUpdateRes.rows[0];
+      const enrolledTournament = serializeTournament(
+        {
+          ...updatedTourneyRes.rows[0],
+          paid_at: paidInfo?.paid_at ?? null,
+          payment_amount_minor: paidInfo?.amount_minor ?? null,
+          payment_currency: paidInfo?.currency ?? null,
+        },
+        globalRule
+      );
+      void createInboxNotificationSafe({
+        userId,
+        category: "tournaments",
+        kind: "tournament_joined",
+        title: "Tournament Joined",
+        body: `You have successfully joined ${enrolledTournament.name} (${enrolledTournament.timeControl}).`,
+        metadata: {
+          tournamentId: enrolledTournament.id,
+          tournamentName: enrolledTournament.name,
+          timeControl: enrolledTournament.timeControl,
+          startsAt: enrolledTournament.startsAt,
+          tournamentStatus: enrolledTournament.status,
+          actionLabel: "View Lobby",
+          actionUrl: "/tournaments",
+        },
+        sourceKey: `tournament_joined:${enrolledTournament.id}`,
+        upsertOnSourceKey: true,
+      });
       return {
         outcome: "enrolled",
-        tournament: serializeTournament(
-          {
-            ...updatedTourneyRes.rows[0],
-            paid_at: paidInfo?.paid_at ?? null,
-            payment_amount_minor: paidInfo?.amount_minor ?? null,
-            payment_currency: paidInfo?.currency ?? null,
-          },
-          globalRule
-        ),
+        tournament: enrolledTournament,
       };
     }
   } catch (err) {

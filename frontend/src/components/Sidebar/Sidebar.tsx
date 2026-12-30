@@ -2,9 +2,9 @@ import React, { useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   BarChart2,
-  Bell,
   BookOpen,
   Bot,
+  Inbox,
   LayoutGrid,
   LogOut,
   MessageSquare,
@@ -52,7 +52,7 @@ const mainNavItems: NavItem[] = [
 const secondaryNavItems: NavItem[] = [
   { id: "messages", label: "Messages", icon: MessageSquare },
   { id: "friends", label: "Friends", icon: Users },
-  { id: "notifications", label: "Notifications", icon: Bell },
+  { id: "inbox", label: "Inbox", icon: Inbox },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -100,6 +100,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     currentPath.startsWith("/profile") || currentPath.startsWith("/players");
   const pathBasedItem = isProfileActive
     ? "profile"
+    : currentPath.startsWith("/inbox") || currentPath.startsWith("/notifications")
+    ? "inbox"
+    : currentPath.startsWith("/friends")
+    ? "friends"
     : currentPath.startsWith("/tournaments")
     ? "tournaments"
     : currentPath.startsWith("/leagues")

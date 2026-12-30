@@ -66,8 +66,6 @@ const DASHBOARD_TABS = new Set([
   "tournaments",
   "leaderboard",
   "messages",
-  "friends",
-  "notifications",
   "settings",
 ]);
 
@@ -109,6 +107,14 @@ export const Dashboard = () => {
     }
     if (target === "leagues") {
       navigate("/leagues", { state: location.state });
+      return;
+    }
+    if (target === "inbox") {
+      navigate("/inbox", { state: location.state });
+      return;
+    }
+    if (target === "friends") {
+      navigate("/friends", { state: location.state });
       return;
     }
     if (target === "home") {
