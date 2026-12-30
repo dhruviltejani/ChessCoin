@@ -30,6 +30,8 @@ export const queryKeys = {
   livePvpGame: (gameId: string) => ["livePvpGame", gameId] as const,
   gameDetail: (gameId: string) => ["gameDetail", gameId] as const,
   explorerPosition: (fen: string) => ["explorerPosition", fen] as const,
+  myProfile: (userId: string) => ["myProfile", userId] as const,
+  publicProfile: (handle: string) => ["publicProfile", handle.toLowerCase()] as const,
   playerArchives: (handle: string) => ["playerArchives", handle] as const,
   playerMonthlyArchive: (handle: string, year: string, month: string) =>
     ["playerMonthlyArchive", handle, year, month] as const,

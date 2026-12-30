@@ -30,6 +30,7 @@ export interface SidebarProps {
   activeItem?: string;
   defaultActiveItem?: string;
   onItemClick?: (id: string) => void;
+  onProfileClick?: () => void;
   user?: {
     name?: string;
     handle?: string;
@@ -59,6 +60,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeItem,
   defaultActiveItem = "home",
   onItemClick,
+  onProfileClick,
   user,
   className = "",
 }) => {
@@ -85,9 +87,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
     });
   };
 
+  const handleOpenProfile = () => {
+    onProfileClick?.();
+    if (location.pathname !== "/profile") {
+      navigate("/profile", { state: location.state ?? { user: resolvedUser } });
+    }
+  };
+
   const [internalActive, setInternalActive] = useState(defaultActiveItem);
   const currentPath = location.pathname;
-  const pathBasedItem = currentPath.startsWith("/tournaments")
+  const isProfileActive =
+    currentPath.startsWith("/profile") || currentPath.startsWith("/players");
+  const pathBasedItem = isProfileActive
+    ? "profile"
+    : currentPath.startsWith("/tournaments")
     ? "tournaments"
     : currentPath.startsWith("/leagues")
     ? "leagues"
@@ -168,8 +181,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* User Profile Card at bottom */}
       <div className="mt-auto pt-3">
-        <div className="p-2.5 rounded-2xl bg-[#111520] border border-zinc-800/80 flex items-center justify-between gap-2.5 shadow-inner">
-          <div className="flex items-center gap-3 min-w-0">
+        <div
+          className={`p-2.5 rounded-2xl border flex items-center justify-between gap-2.5 shadow-inner transition-colors ${
+            isProfileActive
+              ? "bg-cyan-500/10 border-cyan-500/45"
+              : "bg-[#111520] border-zinc-800/80"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={handleOpenProfile}
+            title="View My Profile"
+            aria-label={`View profile for ${resolvedName}`}
+            className="flex items-center gap-3 min-w-0 flex-1 text-left rounded-xl p-1 -m-1 hover:bg-zinc-800/45 transition cursor-pointer group focus:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400/50"
+          >
             <div className="w-9 h-9 rounded-full bg-[#00bcd4] flex items-center justify-center text-zinc-950 shrink-0 font-bold shadow-sm">
               {resolvedAvatarUrl ? (
                 <img
@@ -182,14 +207,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
             </div>
             <div className="flex flex-col min-w-0">
-              <span className="text-sm font-semibold text-white truncate leading-tight">
+              <span
+                className={`text-sm font-semibold truncate leading-tight transition-colors ${
+                  isProfileActive ? "text-cyan-300" : "text-white group-hover:text-cyan-300"
+                }`}
+              >
                 {resolvedName}
               </span>
               <span className="text-xs text-zinc-400 truncate leading-tight mt-0.5">
                 {resolvedHandle}
               </span>
             </div>
-          </div>
+          </button>
           <button
             type="button"
             onClick={handleSignOut}

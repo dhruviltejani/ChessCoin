@@ -27,16 +27,24 @@ export const validateHandleWithZod = (value: string, isSubmit = false): string[]
   return undefined;
 };
 
-export const useHandleAvailability = (initialValue: string = "") => {
+export const useHandleAvailability = (
+  initialValue: string = "",
+  ownHandle: string = ""
+) => {
   const [handle, setHandle] = useState(initialValue);
   const [handleStatus, setHandleStatus] = useState<HandleStatus>("idle");
   const [handleErrors, setHandleErrors] = useState<string[] | undefined>(undefined);
+  const normalizedOwnHandle = ownHandle.replace(/^@/, "").trim().toLowerCase();
 
   // Debounced real-time availability check
   useEffect(() => {
     const trimmed = handle.trim();
 
     if (!trimmed || trimmed.length < 3 || trimmed.length > 20 || !/^[a-zA-Z0-9_]+$/.test(trimmed)) {
+      return;
+    }
+
+    if (normalizedOwnHandle && trimmed.toLowerCase() === normalizedOwnHandle) {
       return;
     }
 
@@ -71,13 +79,15 @@ export const useHandleAvailability = (initialValue: string = "") => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [handle]);
+  }, [handle, normalizedOwnHandle]);
 
   const onHandleChange = (newValue: string) => {
     setHandle(newValue);
     const trimmed = newValue.trim();
 
-    if (trimmed.length >= 3 && /^[a-zA-Z0-9_]+$/.test(trimmed) && trimmed.length <= 20) {
+    if (normalizedOwnHandle && trimmed.toLowerCase() === normalizedOwnHandle) {
+      setHandleStatus("idle");
+    } else if (trimmed.length >= 3 && /^[a-zA-Z0-9_]+$/.test(trimmed) && trimmed.length <= 20) {
       setHandleStatus("checking");
     } else {
       setHandleStatus("idle");
