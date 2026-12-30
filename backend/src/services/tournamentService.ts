@@ -14,6 +14,7 @@ import {
   expireStripeCheckoutSession,
   refundStripePaymentIntent,
 } from "./stripeService.js";
+import { createInboxNotificationSafe } from "./inboxService.js";
 
 export type RefundTier = "full" | "half" | "none";
 
@@ -947,7 +948,7 @@ export async function registerPlayerForTournament(
     }
 
     await client.query("COMMIT");
-    return serializeTournament(
+    const serialized = serializeTournament(
       {
         ...updatedRes.rows[0],
         paid_at: paidAt,
@@ -956,6 +957,25 @@ export async function registerPlayerForTournament(
       },
       globalRule
     );
+    void createInboxNotificationSafe({
+      userId,
+      category: "tournaments",
+      kind: "tournament_joined",
+      title: "Tournament Joined",
+      body: `You have successfully joined ${serialized.name} (${serialized.timeControl}).`,
+      metadata: {
+        tournamentId: serialized.id,
+        tournamentName: serialized.name,
+        timeControl: serialized.timeControl,
+        startsAt: serialized.startsAt,
+        tournamentStatus: serialized.status,
+        actionLabel: "View Lobby",
+        actionUrl: "/tournaments",
+      },
+      sourceKey: `tournament_joined:${serialized.id}`,
+      upsertOnSourceKey: true,
+    });
+    return serialized;
   } catch (err) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw err;
@@ -1342,8 +1362,27 @@ export async function unregisterPlayerFromTournament(
     );
 
     await client.query("COMMIT");
+    const withdrawnTournament = serializeTournament(updatedRes.rows[0], globalRule);
+    const refundNote = refundOutcome.refunded
+      ? ` (${refundOutcome.refundPercentage}% refund issued)`
+      : "";
+    void createInboxNotificationSafe({
+      userId,
+      category: "tournaments",
+      kind: "tournament_withdrawn",
+      title: "Tournament Withdrawal",
+      body: `You withdrew from ${withdrawnTournament.name}${refundNote}.`,
+      metadata: {
+        tournamentId: withdrawnTournament.id,
+        tournamentName: withdrawnTournament.name,
+        refunded: refundOutcome.refunded,
+        refundPercentage: refundOutcome.refundPercentage,
+        actionLabel: "View Results",
+        actionUrl: "/tournaments",
+      },
+    });
     return {
-      tournament: serializeTournament(updatedRes.rows[0], globalRule),
+      tournament: withdrawnTournament,
       refunded: refundOutcome.refunded,
       refundId: refundOutcome.refundId,
       refundTier: refundOutcome.refundTier,

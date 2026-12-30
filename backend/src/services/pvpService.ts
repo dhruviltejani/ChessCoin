@@ -28,6 +28,7 @@ import {
   finalizeLeagueMatchInTransaction,
   getPlayerLeagueRatingForMatchmaking,
 } from "./leagueService.js";
+import { syncUserInboxFromHistory } from "./inboxService.js";
 
 export class PvpServiceError extends Error {
   statusCode: number;
@@ -1119,6 +1120,13 @@ async function finalizePvpGame(
   void enqueuePostGameJobs(state.gameId).catch((err) => {
     console.error("Failed to enqueue post-PvP jobs:", err);
   });
+
+  if (state.mode === "league") {
+    void Promise.all([
+      syncUserInboxFromHistory(state.whiteUserId),
+      syncUserInboxFromHistory(state.blackUserId),
+    ]).catch(() => undefined);
+  }
 
   return buildSnapshotFromLiveState(
     {

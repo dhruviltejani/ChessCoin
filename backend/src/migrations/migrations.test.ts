@@ -81,6 +81,7 @@ describe("Standardized Database Migrations (node-pg-migrate + legacy reconciliat
         "008_leagues_and_calibration",
         "009_league_rating_system",
         "010_league_profile_stats",
+        "011_inbox_and_friends",
       ]
     );
 
@@ -114,6 +115,8 @@ describe("Standardized Database Migrations (node-pg-migrate + legacy reconciliat
       "league_memberships",
       "league_lp_ledger",
       "league_standings_snapshots",
+      "friendships",
+      "inbox_notifications",
       "pgmigrations",
     ]) {
       assert.ok(tables.has(expected), `Expected table ${expected} to exist after up migrations`);
@@ -129,7 +132,7 @@ describe("Standardized Database Migrations (node-pg-migrate + legacy reconciliat
     );
     assert.equal(seededTiers.rows[0]?.count, "6");
 
-    // Roll back all 9 migrations cleanly
+    // Roll back all migrations cleanly
     const downResult = await nodePgMigrateRunner({
       dbClient: tempDbClient,
       dir: MIGRATIONS_DIR,
@@ -137,7 +140,7 @@ describe("Standardized Database Migrations (node-pg-migrate + legacy reconciliat
       migrationsSchema: MIGRATIONS_SCHEMA,
       schema: MIGRATIONS_SCHEMA,
       direction: "down",
-      count: 10,
+      count: 11,
       checkOrder: true,
       singleTransaction: true,
       advisoryLockMode: "wait",
@@ -148,6 +151,7 @@ describe("Standardized Database Migrations (node-pg-migrate + legacy reconciliat
     assert.deepEqual(
       downResult.map((m) => m.name),
       [
+        "011_inbox_and_friends",
         "010_league_profile_stats",
         "009_league_rating_system",
         "008_leagues_and_calibration",
@@ -173,6 +177,8 @@ describe("Standardized Database Migrations (node-pg-migrate + legacy reconciliat
     assert.equal(remaining.has("tournament_refund_rules"), false);
     assert.equal(remaining.has("league_tiers"), false);
     assert.equal(remaining.has("league_memberships"), false);
+    assert.equal(remaining.has("friendships"), false);
+    assert.equal(remaining.has("inbox_notifications"), false);
     assert.equal(remaining.has("pgmigrations"), true);
 
     // Re-apply all up migrations to verify idempotent round-trip
@@ -189,7 +195,7 @@ describe("Standardized Database Migrations (node-pg-migrate + legacy reconciliat
       ignorePattern: "\\..*",
       logger: silentLogger,
     });
-    assert.equal(reapplyResult.length, 10);
+    assert.equal(reapplyResult.length, 11);
   });
 
   it("reconciles legacy schema_migrations rows into pgmigrations without duplicate execution", async () => {
