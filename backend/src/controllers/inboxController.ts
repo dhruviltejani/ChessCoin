@@ -1,6 +1,7 @@
 import { Response } from "express";
 import type { AuthenticatedRequest } from "../middleware/authMiddleware.js";
 import {
+  getFriendsOverview,
   getUserInbox,
   inboxQuerySchema,
   InboxServiceError,
@@ -9,6 +10,7 @@ import {
   markInboxNotificationRead,
   respondFriendRequestSchema,
   respondToFriendRequest,
+  searchPlayersDirectory,
   sendFriendRequest,
   sendFriendRequestSchema,
 } from "../services/inboxService.js";
@@ -164,5 +166,45 @@ export const fetchFriendsList = async (
     res.status(200).json({ success: true, friends });
   } catch (error) {
     handleInboxError(res, error, "Failed to load friends");
+  }
+};
+
+export const fetchFriendsOverviewController = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const userId = req.auth?.userId;
+    if (!userId) {
+      res.status(401).json({ success: false, message: "Authentication required" });
+      return;
+    }
+
+    const overview = await getFriendsOverview(userId);
+    res.status(200).json({ success: true, ...overview });
+  } catch (error) {
+    handleInboxError(res, error, "Failed to load friends overview");
+  }
+};
+
+export const searchFriendsDirectoryController = async (
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> => {
+  try {
+    const userId = req.auth?.userId;
+    if (!userId) {
+      res.status(401).json({ success: false, message: "Authentication required" });
+      return;
+    }
+
+    const q = typeof req.query.q === "string" ? req.query.q : "";
+    const limitRaw = Number(req.query.limit ?? 12);
+    const limit = Number.isFinite(limitRaw) ? limitRaw : 12;
+
+    const players = await searchPlayersDirectory(userId, q, limit);
+    res.status(200).json({ success: true, players });
+  } catch (error) {
+    handleInboxError(res, error, "Failed to search players directory");
   }
 };

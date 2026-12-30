@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { pool, query } from "../config/db.js";
+import { presenceStore, type UserPresenceStatus } from "../realtime/presence.js";
 import { realtimePubSub } from "../realtime/pubsub.js";
 import { DEFAULT_INITIAL_RATING } from "../utils/elo.js";
 import { getLeagueTier, isLeagueTierId } from "../utils/leagueRules.js";
@@ -50,6 +51,39 @@ export interface FriendSummaryDto {
   avatarPiece: string;
   bestRating: number;
   connectedAt: string;
+  presence: UserPresenceStatus;
+}
+
+export interface IncomingFriendRequestDto {
+  friendshipId: string;
+  userId: string;
+  displayName: string;
+  handle: string;
+  avatarPiece: string;
+  bestRating: number;
+  createdAt: string;
+}
+
+export type PlayerRelationshipStatus =
+  | "none"
+  | "pending_sent"
+  | "pending_received"
+  | "accepted";
+
+export interface PlayerDirectoryEntryDto {
+  userId: string;
+  displayName: string;
+  handle: string;
+  avatarPiece: string;
+  bestRating: number;
+  relationshipStatus: PlayerRelationshipStatus;
+  friendshipId: string | null;
+}
+
+export interface FriendsOverviewResponse {
+  friends: FriendSummaryDto[];
+  incomingRequests: IncomingFriendRequestDto[];
+  directory: PlayerDirectoryEntryDto[];
 }
 
 export class InboxServiceError extends Error {
@@ -129,6 +163,19 @@ export async function publishInboxUpdated(userId: string): Promise<void> {
       targetType: "user",
       targetId: `user:${userId}`,
       event: "inbox_updated",
+      payload: { userId, serverNowEpochMs: Date.now() },
+    });
+  } catch {
+    // Non-fatal if pubsub is closed during tests/shutdown
+  }
+}
+
+export async function publishFriendsUpdated(userId: string): Promise<void> {
+  try {
+    await realtimePubSub.publish({
+      targetType: "user",
+      targetId: `user:${userId}`,
+      event: "friends_updated",
       payload: { userId, serverNowEpochMs: Date.now() },
     });
   } catch {
@@ -659,6 +706,9 @@ export async function sendFriendRequest(
     sourceKey: `friend_req:${friendshipId}:${Date.now()}`,
   });
 
+  void publishFriendsUpdated(requesterId);
+  void publishFriendsUpdated(addressee.id);
+
   return {
     friendshipId,
     status: "pending",
@@ -762,10 +812,40 @@ export async function respondToFriendRequest(
   }
 
   void publishInboxUpdated(userId);
+  void publishFriendsUpdated(userId);
+  if (requesterId) {
+    void publishFriendsUpdated(requesterId);
+  }
   return {
     friendshipId,
     status: action === "accept" ? "accepted" : "declined",
   };
+}
+
+function resolveRelationshipStatus(
+  viewerId: string,
+  row: {
+    friendship_id?: string | null;
+    friendship_status?: string | null;
+    friendship_requester_id?: string | null;
+  }
+): { relationshipStatus: PlayerRelationshipStatus; friendshipId: string | null } {
+  const fid = row.friendship_id ?? null;
+  const st = row.friendship_status ?? null;
+  if (!fid || !st || st === "declined") {
+    return { relationshipStatus: "none", friendshipId: null };
+  }
+  if (st === "accepted") {
+    return { relationshipStatus: "accepted", friendshipId: fid };
+  }
+  if (st === "pending") {
+    return {
+      relationshipStatus:
+        row.friendship_requester_id === viewerId ? "pending_sent" : "pending_received",
+      friendshipId: fid,
+    };
+  }
+  return { relationshipStatus: "none", friendshipId: null };
 }
 
 export async function listAcceptedFriends(userId: string): Promise<FriendSummaryDto[]> {
@@ -789,7 +869,13 @@ export async function listAcceptedFriends(userId: string): Promise<FriendSummary
     [userId, DEFAULT_INITIAL_RATING]
   );
 
-  return res.rows.map((raw) => {
+  const presences = await Promise.all(
+    res.rows.map((raw) =>
+      presenceStore.getUserPresence((raw as { friend_id: string }).friend_id)
+    )
+  );
+
+  const items = res.rows.map((raw, idx) => {
     const r = raw as {
       friendship_id: string;
       friend_id: string;
@@ -808,6 +894,193 @@ export async function listAcceptedFriends(userId: string): Promise<FriendSummary
       bestRating: Number(r.best_rating),
       connectedAt:
         r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
+      presence: presences[idx]?.status ?? ("offline" as UserPresenceStatus),
     };
   });
+
+  // Order live players (in_game / online) ahead of offline friends
+  const orderWeight: Record<UserPresenceStatus, number> = {
+    online: 0,
+    in_game: 1,
+    offline: 2,
+  };
+  items.sort((a, b) => orderWeight[a.presence] - orderWeight[b.presence]);
+  return items;
+}
+
+export async function listIncomingFriendRequests(
+  userId: string
+): Promise<IncomingFriendRequestDto[]> {
+  const res = await query(
+    `SELECT
+       f.id AS friendship_id,
+       ru.id AS requester_id,
+       ru.display_name,
+       ru.handle,
+       ru.avatar_piece,
+       COALESCE((SELECT MAX(rating) FROM player_ratings WHERE user_id = ru.id), $2)::int AS best_rating,
+       f.created_at
+     FROM friendships f
+     JOIN users ru ON ru.id = f.requester_id
+     WHERE f.addressee_id = $1
+       AND f.status = 'pending'
+     ORDER BY f.created_at DESC`,
+    [userId, DEFAULT_INITIAL_RATING]
+  );
+
+  return res.rows.map((raw) => {
+    const r = raw as {
+      friendship_id: string;
+      requester_id: string;
+      display_name: string;
+      handle: string;
+      avatar_piece: string;
+      best_rating: number;
+      created_at: Date | string;
+    };
+    return {
+      friendshipId: r.friendship_id,
+      userId: r.requester_id,
+      displayName: r.display_name,
+      handle: r.handle,
+      avatarPiece: r.avatar_piece,
+      bestRating: Number(r.best_rating),
+      createdAt:
+        r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+    };
+  });
+}
+
+export function parsePlayerSearchQuery(rawQuery: string): {
+  trimmed: string;
+  eloTarget: number | null;
+  eloMin: number | null;
+} {
+  const trimmed = rawQuery.trim().replace(/^@/, "").trim();
+  const minMatch = trimmed.match(/^>=\s*(\d{3,4})$/) || trimmed.match(/^>\s*(\d{3,4})$/);
+  if (minMatch) {
+    return {
+      trimmed,
+      eloTarget: null,
+      eloMin: Number(minMatch[1]),
+    };
+  }
+  const exactNum = trimmed.match(/^(\d{3,4})(?:\s*elo)?$/i);
+  if (exactNum) {
+    return {
+      trimmed,
+      eloTarget: Number(exactNum[1]),
+      eloMin: null,
+    };
+  }
+  return { trimmed, eloTarget: null, eloMin: null };
+}
+
+export async function searchPlayersDirectory(
+  viewerId: string,
+  rawQuery = "",
+  limit = 12
+): Promise<PlayerDirectoryEntryDto[]> {
+  const { trimmed, eloTarget, eloMin } = parsePlayerSearchQuery(rawQuery);
+  const safeLimit = Math.max(1, Math.min(30, Math.round(limit)));
+
+  let whereClause = "1 = 1";
+  let orderClause =
+    "CASE WHEN friendship_status IS NULL OR friendship_status = 'declined' THEN 0 ELSE 1 END ASC, best_rating DESC, created_at DESC";
+  const params: unknown[] = [viewerId, DEFAULT_INITIAL_RATING];
+
+  if (eloMin !== null) {
+    params.push(eloMin, safeLimit);
+    whereClause = "best_rating >= $3";
+    orderClause = "best_rating ASC, display_name ASC";
+  } else if (eloTarget !== null) {
+    params.push(eloTarget - 200, eloTarget + 200, eloTarget, safeLimit);
+    whereClause = "best_rating BETWEEN $3 AND $4";
+    orderClause = "ABS(best_rating - $5) ASC, display_name ASC";
+  } else if (trimmed.length > 0) {
+    const likePattern = `%${trimmed}%`;
+    const prefixPattern = `${trimmed}%`;
+    params.push(likePattern, prefixPattern, safeLimit);
+    whereClause =
+      "(LOWER(handle) LIKE LOWER($3) OR LOWER(display_name) LIKE LOWER($3))";
+    orderClause =
+      "CASE WHEN LOWER(handle) LIKE LOWER($4) OR LOWER(display_name) LIKE LOWER($4) THEN 0 ELSE 1 END ASC, best_rating DESC";
+  } else {
+    params.push(safeLimit);
+  }
+
+  const limitParamIdx = params.length;
+
+  const res = await query(
+    `WITH player_pool AS (
+       SELECT
+         u.id AS user_id,
+         u.display_name,
+         u.handle,
+         u.avatar_piece,
+         u.created_at,
+         COALESCE((SELECT MAX(rating) FROM player_ratings WHERE user_id = u.id), $2)::int AS best_rating,
+         f.id AS friendship_id,
+         f.status AS friendship_status,
+         f.requester_id AS friendship_requester_id
+       FROM users u
+       LEFT JOIN friendships f
+         ON LEAST(f.requester_id, f.addressee_id) = LEAST($1::uuid, u.id)
+        AND GREATEST(f.requester_id, f.addressee_id) = GREATEST($1::uuid, u.id)
+       WHERE u.id <> $1
+     )
+     SELECT
+       user_id,
+       display_name,
+       handle,
+       avatar_piece,
+       best_rating,
+       friendship_id,
+       friendship_status,
+       friendship_requester_id
+     FROM player_pool
+     WHERE ${whereClause}
+     ORDER BY ${orderClause}
+     LIMIT $${limitParamIdx}`,
+    params
+  );
+
+  return res.rows.map((raw) => {
+    const r = raw as {
+      user_id: string;
+      display_name: string;
+      handle: string;
+      avatar_piece: string;
+      best_rating: number;
+      friendship_id: string | null;
+      friendship_status: string | null;
+      friendship_requester_id: string | null;
+    };
+    const rel = resolveRelationshipStatus(viewerId, r);
+    return {
+      userId: r.user_id,
+      displayName: r.display_name,
+      handle: r.handle,
+      avatarPiece: r.avatar_piece,
+      bestRating: Number(r.best_rating),
+      relationshipStatus: rel.relationshipStatus,
+      friendshipId: rel.friendshipId,
+    };
+  });
+}
+
+export async function getFriendsOverview(
+  userId: string
+): Promise<FriendsOverviewResponse> {
+  const [friends, incomingRequests, directory] = await Promise.all([
+    listAcceptedFriends(userId),
+    listIncomingFriendRequests(userId),
+    searchPlayersDirectory(userId, "", 6),
+  ]);
+
+  return {
+    friends,
+    incomingRequests,
+    directory,
+  };
 }

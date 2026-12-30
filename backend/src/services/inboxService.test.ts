@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   inboxQuerySchema,
+  parsePlayerSearchQuery,
   respondFriendRequestSchema,
   sendFriendRequestSchema,
 } from "./inboxService.js";
@@ -39,5 +40,23 @@ describe("inboxService input validation schemas", () => {
       respondFriendRequestSchema.safeParse({ action: "ignore" }).success,
       false
     );
+  });
+
+  it("parses username, ELO target, and >= ELO directory search queries", () => {
+    assert.deepEqual(parsePlayerSearchQuery(" @VishyFan99 "), {
+      trimmed: "VishyFan99",
+      eloTarget: null,
+      eloMin: null,
+    });
+    assert.deepEqual(parsePlayerSearchQuery("1570 ELO"), {
+      trimmed: "1570 ELO",
+      eloTarget: 1570,
+      eloMin: null,
+    });
+    assert.deepEqual(parsePlayerSearchQuery(">=1700"), {
+      trimmed: ">=1700",
+      eloTarget: null,
+      eloMin: 1700,
+    });
   });
 });
