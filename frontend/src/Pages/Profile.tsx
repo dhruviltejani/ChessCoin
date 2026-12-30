@@ -296,7 +296,7 @@ export const ProfilePage: React.FC = () => {
           </div>
         </header>
 
-        <main className="p-4 sm:p-5 lg:px-8 lg:py-6 max-w-[1620px] w-full space-y-5">
+        <main className="p-4 sm:p-5 lg:px-8 lg:py-6 w-full space-y-5">
           {/* Page Header */}
           <header className="flex flex-wrap items-start justify-between gap-3">
             <div>

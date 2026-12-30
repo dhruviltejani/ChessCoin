@@ -33,6 +33,9 @@ export const queryKeys = {
   myProfile: (userId: string) => ["myProfile", userId] as const,
   publicProfile: (handle: string) => ["publicProfile", handle.toLowerCase()] as const,
   inbox: (userId: string, category: string) => ["inbox", userId, category] as const,
+  friendsOverview: (userId: string) => ["friendsOverview", userId] as const,
+  friendsSearch: (userId: string, query: string) =>
+    ["friendsSearch", userId, query.trim().toLowerCase()] as const,
   playerArchives: (handle: string) => ["playerArchives", handle] as const,
   playerMonthlyArchive: (handle: string, year: string, month: string) =>
     ["playerMonthlyArchive", handle, year, month] as const,

@@ -636,7 +636,7 @@ export const InboxPage: React.FC = () => {
     }
 
     return (
-      <ItemGroup className="gap-3">
+      <ItemGroup className="w-full gap-3.5">
         {items.map((item) => {
           const { Icon, tileClass } = getNotificationVisual(item);
           return (
@@ -651,10 +651,10 @@ export const InboxPage: React.FC = () => {
                 }
               }}
               className={cn(
-                "flex-col items-start justify-between gap-3.5 px-4 py-3.5 sm:flex-row sm:flex-nowrap sm:items-center sm:px-5 sm:py-4 transition-colors",
+                "w-full flex-col items-start justify-between gap-3.5 rounded-2xl px-4 py-3.5 sm:flex-row sm:flex-nowrap sm:items-center sm:px-5 sm:py-4 transition-colors",
                 !item.isRead
-                  ? "border-zinc-700/80 bg-[#0f1522]/95 hover:border-zinc-600/90 cursor-pointer"
-                  : "border-zinc-800/75 bg-[#0b0f19]/90 hover:border-zinc-700/80"
+                  ? "border-zinc-800/90 bg-[#0d1320]/95 hover:border-zinc-700/90 cursor-pointer"
+                  : "border-zinc-800/80 bg-[#0c101a]/90 hover:border-zinc-700/80"
               )}
             >
               <div className="flex min-w-0 flex-1 items-start gap-3.5 sm:items-center">
@@ -748,15 +748,14 @@ export const InboxPage: React.FC = () => {
 
       {/* Main Content Area */}
       <div className="relative flex min-w-0 flex-1 flex-col overflow-y-auto">
-        {/* Atmospheric glows matching design */}
+        {/* Atmospheric glows scoped cleanly to the main content pane */}
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed left-64 top-0 h-80 w-[420px] rounded-full bg-cyan-500/[0.08] blur-[110px]"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed bottom-0 left-1/2 h-80 w-[460px] -translate-x-1/2 rounded-full bg-emerald-500/[0.07] blur-[120px]"
-        />
+          className="pointer-events-none absolute inset-0 overflow-hidden z-0"
+        >
+          <div className="absolute -top-12 left-[18%] h-80 w-[440px] rounded-full bg-cyan-500/[0.08] blur-[110px]" />
+          <div className="absolute -bottom-12 left-1/2 h-80 w-[480px] -translate-x-1/2 rounded-full bg-emerald-500/[0.07] blur-[120px]" />
+        </div>
 
         {/* Mobile Header */}
         <header className="sticky top-0 z-30 flex items-center justify-between border-b border-zinc-800/80 bg-[#080b11] px-4 py-3 md:hidden">
@@ -784,7 +783,7 @@ export const InboxPage: React.FC = () => {
           </div>
         </header>
 
-        <main className="relative z-10 w-full max-w-[1380px] space-y-6 p-4 sm:p-6 lg:px-8 lg:py-7">
+        <main className="relative z-10 w-full space-y-6 p-4 sm:p-6 lg:px-10 lg:py-8">
           {/* Page Header */}
           <header className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-3">
@@ -834,9 +833,9 @@ export const InboxPage: React.FC = () => {
           <Tabs
             value={activeCategory}
             onValueChange={(value) => setActiveCategory(value as InboxFilterCategory)}
-            className="gap-5"
+            className="w-full gap-5"
           >
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex w-full flex-wrap items-center justify-between gap-3">
               <TabsList className="group-data-horizontal/tabs:h-auto flex-wrap justify-start gap-2 bg-transparent p-0">
                 {(
                   [
@@ -874,7 +873,7 @@ export const InboxPage: React.FC = () => {
               </Button>
             </div>
 
-            <TabsContent value={activeCategory}>
+            <TabsContent value={activeCategory} className="w-full">
               {renderFeedList(filteredItems)}
             </TabsContent>
           </Tabs>
