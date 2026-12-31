@@ -12,6 +12,7 @@ import playerArchiveRoutes from "./routes/playerArchiveRoutes.js";
 import leagueRoutes from "./routes/leagueRoutes.js";
 import inboxRoutes from "./routes/inboxRoutes.js";
 import friendsRoutes from "./routes/friendsRoutes.js";
+import messagesRoutes from "./routes/messagesRoutes.js";
 import {
   adminTournamentRouter,
   publicTournamentRouter,
@@ -122,6 +123,7 @@ app.use("/api/v1/players", playerArchiveRoutes);
 app.use("/api/v1/leagues", leagueRoutes);
 app.use("/api/v1/inbox", inboxRoutes);
 app.use("/api/v1/friends", friendsRoutes);
+app.use("/api/v1/messages", messagesRoutes);
 app.use("/api/v1/tournaments", publicTournamentRouter);
 app.use("/api/v1/admin/tournaments", adminTournamentRouter);
 
