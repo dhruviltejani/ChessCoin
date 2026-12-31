@@ -14,6 +14,10 @@ describe("messagesService validation schemas", () => {
       listConversationsQuerySchema.parse({ filter: "unread", q: "  KnightKing " }),
       { filter: "unread", q: "KnightKing" }
     );
+    assert.deepEqual(
+      listConversationsQuerySchema.parse({ filter: "everything" }),
+      { filter: "everything" }
+    );
     assert.equal(
       listConversationsQuerySchema.safeParse({ filter: "spam" }).success,
       false

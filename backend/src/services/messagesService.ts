@@ -5,7 +5,7 @@ import { realtimePubSub } from "../realtime/pubsub.js";
 import { DEFAULT_INITIAL_RATING } from "../utils/elo.js";
 
 export type ConversationKind = "direct" | "club";
-export type ConversationFilter = "all" | "unread" | "archived";
+export type ConversationFilter = "all" | "unread" | "archived" | "everything";
 export type DirectMessageKind = "text" | "challenge" | "system";
 
 export interface ConversationPeerDto {
@@ -72,7 +72,7 @@ export class MessagesServiceError extends Error {
 }
 
 export const listConversationsQuerySchema = z.object({
-  filter: z.enum(["all", "unread", "archived"]).optional(),
+  filter: z.enum(["all", "unread", "archived", "everything"]).optional(),
   q: z.string().trim().max(80).optional(),
 });
 
@@ -117,7 +117,12 @@ function buildDirectKey(userA: string, userB: string): string {
   return userA < userB ? `${userA}:${userB}` : `${userB}:${userA}`;
 }
 
-async function emitMessagesUpdated(userIds: string[], payload: Record<string, unknown>): Promise<void> {
+async function emitDirectRealtimeEvent(
+  userIds: string[],
+  event: string,
+  payload: Record<string, unknown>,
+  excludeSocketId?: string
+): Promise<void> {
   const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
   await Promise.all(
     uniqueIds.map((uid) =>
@@ -125,8 +130,9 @@ async function emitMessagesUpdated(userIds: string[], payload: Record<string, un
         .publish({
           targetType: "user",
           targetId: `user:${uid}`,
-          event: "messages_updated",
+          event,
           payload,
+          ...(excludeSocketId ? { excludeSocketId } : {}),
         })
         .catch(() => undefined)
     )
@@ -284,6 +290,7 @@ export async function listUserConversations(
   };
 
   let filtered = allRows.filter((c) => {
+    if (filter === "everything") return true;
     if (filter === "archived") return c.isArchived;
     if (filter === "unread") return !c.isArchived && c.unreadCount > 0;
     return !c.isArchived;
@@ -477,7 +484,8 @@ export async function getConversationMessages(
 export async function sendDirectMessage(
   userId: string,
   conversationId: string,
-  input: z.infer<typeof sendMessageSchema>
+  input: z.infer<typeof sendMessageSchema>,
+  options: { excludeSocketId?: string } = {}
 ): Promise<DirectMessageDto> {
   const validConvId = await assertParticipant(userId, conversationId);
   const kind: DirectMessageKind = input.kind ?? "text";
@@ -561,17 +569,23 @@ export async function sendDirectMessage(
   const participantIds = participantsRes.rows.map(
     (r) => (r as { user_id: string }).user_id
   );
-  await emitMessagesUpdated(participantIds, {
-    conversationId: validConvId,
-    message: dto,
-  });
+  await emitDirectRealtimeEvent(
+    participantIds,
+    "direct_message_new",
+    {
+      conversationId: validConvId,
+      message: dto,
+    },
+    options.excludeSocketId
+  );
 
   return dto;
 }
 
 export async function markConversationRead(
   userId: string,
-  conversationId: string
+  conversationId: string,
+  options: { excludeSocketId?: string } = {}
 ): Promise<void> {
   const validConvId = await assertParticipant(userId, conversationId);
   await query(
@@ -582,7 +596,12 @@ export async function markConversationRead(
     [validConvId, userId]
   );
 
-  await emitMessagesUpdated([userId], { conversationId: validConvId });
+  await emitDirectRealtimeEvent(
+    [userId],
+    "conversation_read",
+    { conversationId: validConvId },
+    options.excludeSocketId
+  );
 }
 
 export async function updateConversationState(

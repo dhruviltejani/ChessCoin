@@ -1,7 +1,13 @@
 import type http from "http";
 import crypto from "crypto";
 import { Server as SocketIOServer, type Socket } from "socket.io";
+import { z } from "zod";
 import { verifyAuthToken } from "../services/tokenService.js";
+import {
+  markConversationRead,
+  MessagesServiceError,
+  sendDirectMessage,
+} from "../services/messagesService.js";
 import {
   drawResponseSchema,
   gameActionSchema,
@@ -93,6 +99,24 @@ class SocketRateLimiter {
 
 const MATCHMAKING_DISCONNECT_GRACE_MS = 2500;
 const CLOCK_SWEEP_INTERVAL_MS = 500;
+
+const socketSendDirectMessageSchema = z.object({
+  conversationId: z.string().uuid(),
+  body: z.string().trim().min(1).max(2000),
+  kind: z.enum(["text", "challenge"]).optional(),
+  metadata: z.record(z.unknown()).optional(),
+  clientTempId: z.string().max(100).optional(),
+});
+
+const socketMarkConversationReadSchema = z.object({
+  conversationId: z.string().uuid(),
+});
+
+const socketDmTypingSchema = z.object({
+  conversationId: z.string().uuid(),
+  recipientUserId: z.string().uuid(),
+  isTyping: z.boolean(),
+});
 
 let ioInstance: SocketIOServer | null = null;
 let deadlineTimer: ReturnType<typeof setInterval> | null = null;
@@ -686,6 +710,82 @@ export function initSocketServer(
       void presenceStore.touchConnection(socket.id);
       socket.emit("pong_clock", response);
       sendAck(ack, response);
+    });
+
+    socket.on("send_direct_message", async (arg1: unknown, arg2?: unknown) => {
+      const { payload, ack } = extractPayloadAndAck(arg1, arg2);
+      if (!rateLimiter.allow(`${socket.id}:dm_send`, 30, 5000)) {
+        sendAck(ack, { ok: false, error: "Sending too fast; please slow down." });
+        return;
+      }
+
+      const parsed = socketSendDirectMessageSchema.safeParse(payload);
+      if (!parsed.success) {
+        sendAck(ack, {
+          ok: false,
+          error: parsed.error.errors[0]?.message || "Invalid message payload.",
+        });
+        return;
+      }
+
+      void presenceStore.touchConnection(socket.id);
+
+      try {
+        const message = await sendDirectMessage(
+          userId,
+          parsed.data.conversationId,
+          {
+            body: parsed.data.body,
+            kind: parsed.data.kind,
+            metadata: parsed.data.metadata,
+          },
+          { excludeSocketId: socket.id }
+        );
+        sendAck(ack, {
+          ok: true,
+          message,
+          clientTempId: parsed.data.clientTempId ?? null,
+        });
+      } catch (err) {
+        const msg =
+          err instanceof MessagesServiceError
+            ? err.message
+            : "Failed to send message.";
+        sendAck(ack, { ok: false, error: msg });
+      }
+    });
+
+    socket.on("mark_conversation_read", async (arg1: unknown, arg2?: unknown) => {
+      const { payload, ack } = extractPayloadAndAck(arg1, arg2);
+      const parsed = socketMarkConversationReadSchema.safeParse(payload);
+      if (!parsed.success) {
+        sendAck(ack, { ok: false, error: "Invalid conversationId." });
+        return;
+      }
+      try {
+        await markConversationRead(userId, parsed.data.conversationId, {
+          excludeSocketId: socket.id,
+        });
+        sendAck(ack, { ok: true });
+      } catch (err) {
+        const msg =
+          err instanceof MessagesServiceError
+            ? err.message
+            : "Failed to mark conversation read.";
+        sendAck(ack, { ok: false, error: msg });
+      }
+    });
+
+    socket.on("dm_typing", (arg1: unknown) => {
+      if (!rateLimiter.allow(`${socket.id}:dm_typing`, 20, 5000)) return;
+      const { payload } = extractPayloadAndAck(arg1);
+      const parsed = socketDmTypingSchema.safeParse(payload);
+      if (!parsed.success) return;
+      void broadcastToUser(parsed.data.recipientUserId, "dm_typing", {
+        conversationId: parsed.data.conversationId,
+        senderUserId: userId,
+        isTyping: parsed.data.isTyping,
+      });
     });
 
     socket.on("disconnect", () => {

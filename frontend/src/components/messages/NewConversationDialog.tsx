@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { Loader2, MessageSquarePlus, Search, Users, X } from "lucide-react";
 import { getChessPiece } from "@/components/chessPieces";
 import {
@@ -17,20 +16,17 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   fetchFriendsOverview,
   searchPlayersDirectoryApi,
-  type FriendsOverviewResponse,
+  type FriendSummary,
   type PlayerDirectoryEntry,
 } from "@/lib/friendsApi";
-import { queryKeys } from "@/lib/queryClient";
 import { computeInitials, getPresenceMeta } from "./messageHelpers";
 
 interface NewConversationDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  userId: string;
   isAuthenticated: boolean;
   isStartingUserId: string | null;
   onSelectRecipient: (recipient: {
@@ -43,43 +39,53 @@ interface NewConversationDialogProps {
 export const NewConversationDialog: React.FC<NewConversationDialogProps> = ({
   open,
   onOpenChange,
-  userId,
   isAuthenticated,
   isStartingUserId,
   onSelectRecipient,
 }) => {
   const [searchInput, setSearchInput] = useState("");
-  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [friends, setFriends] = useState<FriendSummary[]>([]);
+  const [directoryPlayers, setDirectoryPlayers] = useState<
+    PlayerDirectoryEntry[]
+  >([]);
+  const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedQuery(searchInput.trim());
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [searchInput]);
+    if (!open || !isAuthenticated) return;
+    const trimmed = searchInput.trim();
+    let cancelled = false;
 
-  const overviewQuery = useQuery<FriendsOverviewResponse>({
-    queryKey: queryKeys.friendsOverview(userId || "anon"),
-    queryFn: fetchFriendsOverview,
-    enabled: open && isAuthenticated,
-    staleTime: 15_000,
-  });
+    const timer = setTimeout(
+      () => {
+        setIsLoading(true);
+        const task =
+          trimmed.length > 0
+            ? searchPlayersDirectoryApi(trimmed, 12).then((players) => {
+                if (!cancelled) setDirectoryPlayers(players);
+              })
+            : fetchFriendsOverview().then((overview) => {
+                if (!cancelled) {
+                  setFriends(overview.friends);
+                  setDirectoryPlayers(overview.directory);
+                }
+              });
 
-  const searchQuery = useQuery<PlayerDirectoryEntry[]>({
-    queryKey: queryKeys.friendsSearch(userId || "anon", debouncedQuery),
-    queryFn: () => searchPlayersDirectoryApi(debouncedQuery, 12),
-    enabled: open && isAuthenticated && debouncedQuery.length > 0,
-    staleTime: 15_000,
-  });
+        void task
+          .catch(() => undefined)
+          .finally(() => {
+            if (!cancelled) setIsLoading(false);
+          });
+      },
+      trimmed.length > 0 ? 180 : 0
+    );
 
-  const friends = overviewQuery.data?.friends ?? [];
-  const directoryPlayers =
-    debouncedQuery.length > 0
-      ? searchQuery.data ?? []
-      : overviewQuery.data?.directory ?? [];
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, isAuthenticated, searchInput]);
 
-  const isLoading =
-    debouncedQuery.length > 0 ? searchQuery.isPending : overviewQuery.isPending;
+  const showFriendsSection = searchInput.trim().length === 0 && friends.length > 0;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -107,10 +113,7 @@ export const NewConversationDialog: React.FC<NewConversationDialogProps> = ({
           {searchInput && (
             <button
               type="button"
-              onClick={() => {
-                setSearchInput("");
-                setDebouncedQuery("");
-              }}
+              onClick={() => setSearchInput("")}
               aria-label="Clear search"
               className="absolute top-1/2 right-3 -translate-y-1/2 cursor-pointer text-zinc-500 hover:text-zinc-200"
             >
@@ -119,9 +122,9 @@ export const NewConversationDialog: React.FC<NewConversationDialogProps> = ({
           )}
         </div>
 
-        <ScrollArea className="max-h-80 pr-2">
+        <div className="max-h-80 overflow-y-auto pr-1">
           <div className="space-y-4">
-            {debouncedQuery.length === 0 && friends.length > 0 && (
+            {showFriendsSection && (
               <div className="space-y-2">
                 <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
                   <Users className="h-3.5 w-3.5 text-cyan-400" />
@@ -194,7 +197,9 @@ export const NewConversationDialog: React.FC<NewConversationDialogProps> = ({
 
             <div className="space-y-2">
               <p className="text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
-                {debouncedQuery.length > 0 ? "Search Results" : "Player Directory"}
+                {searchInput.trim().length > 0
+                  ? "Search Results"
+                  : "Player Directory"}
               </p>
 
               {isLoading ? (
@@ -204,8 +209,8 @@ export const NewConversationDialog: React.FC<NewConversationDialogProps> = ({
                 </div>
               ) : directoryPlayers.length === 0 ? (
                 <div className="rounded-xl border border-zinc-800/80 bg-[#080b12] px-4 py-6 text-center text-xs text-zinc-400">
-                  {debouncedQuery
-                    ? `No players found matching "${debouncedQuery}".`
+                  {searchInput.trim()
+                    ? `No players found matching "${searchInput.trim()}".`
                     : "No other players available yet."}
                 </div>
               ) : (
@@ -285,7 +290,7 @@ export const NewConversationDialog: React.FC<NewConversationDialogProps> = ({
               )}
             </div>
           </div>
-        </ScrollArea>
+        </div>
       </DialogContent>
     </Dialog>
   );

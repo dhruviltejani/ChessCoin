@@ -2,7 +2,7 @@ import { apiFetch } from "./api";
 import type { ChessPieceId } from "../components/chessPieces";
 import type { FriendPresenceStatus } from "./friendsApi";
 
-export type ConversationFilter = "all" | "unread" | "archived";
+export type ConversationFilter = "all" | "unread" | "archived" | "everything";
 export type DirectMessageKind = "text" | "challenge" | "system";
 
 export interface ConversationPeer {
