@@ -100,6 +100,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     currentPath.startsWith("/profile") || currentPath.startsWith("/players");
   const pathBasedItem = isProfileActive
     ? "profile"
+    : currentPath.startsWith("/messages")
+    ? "messages"
     : currentPath.startsWith("/inbox") || currentPath.startsWith("/notifications")
     ? "inbox"
     : currentPath.startsWith("/friends")
