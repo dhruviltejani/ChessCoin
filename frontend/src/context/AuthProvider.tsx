@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "../lib/api";
 import { queryClient } from "../lib/queryClient";
 import {
@@ -11,28 +11,79 @@ import {
 } from "../lib/auth";
 import { AuthContext, type AuthContextValue } from "./authContext";
 
+const SESSION_VERIFY_TIMEOUT_MS = 10_000;
+
+function isSameStoredUser(
+  a?: StoredUser | null,
+  b?: StoredUser | null
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.displayName === b.displayName &&
+    a.handle === b.handle &&
+    a.email === b.email &&
+    a.avatarPiece === b.avatarPiece &&
+    a.avatarUrl === b.avatarUrl &&
+    a.role === b.role &&
+    a.createdAt === b.createdAt
+  );
+}
+
+type VerifyMeResult =
+  | { status: "ok"; user: StoredUser }
+  | { status: "unauthorized" }
+  | { status: "transient_error" };
+
+async function fetchCurrentUserProfile(
+  externalSignal?: AbortSignal
+): Promise<VerifyMeResult> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), SESSION_VERIFY_TIMEOUT_MS);
+  const handleExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener("abort", handleExternalAbort, { once: true });
+
+  try {
+    const res = await apiFetch("/api/auth/me", { signal: controller.signal });
+    const data = await res.json().catch(() => null);
+
+    if (res.ok && data?.success && data.user) {
+      return { status: "ok", user: data.user as StoredUser };
+    }
+
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      return { status: "unauthorized" };
+    }
+
+    return { status: "transient_error" };
+  } catch {
+    return { status: "transient_error" };
+  } finally {
+    clearTimeout(timeoutId);
+    externalSignal?.removeEventListener("abort", handleExternalAbort);
+  }
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [session, setSession] = useState<AuthSession | null>(() => getAuthSession());
   const [verifiedToken, setVerifiedToken] = useState<string | null>(null);
+  const sessionRef = useRef<AuthSession | null>(session);
+
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
 
   const activeToken = session?.token ?? null;
-  const isLoading = Boolean(activeToken && verifiedToken !== activeToken);
+  // Optimistic hydration: render immediately from a valid cached session and verify in the background
+  const isLoading = Boolean(activeToken && !session?.user);
 
   // Sync session with same-tab auth updates, cross-tab storage changes, and tab focus expiry checks
   useEffect(() => {
     const syncFromStorage = () => {
       const next = getAuthSession();
       setSession((prev) => {
-        if (
-          prev?.token === next?.token &&
-          prev?.user?.id === next?.user?.id &&
-          prev?.user?.displayName === next?.user?.displayName &&
-          prev?.user?.handle === next?.user?.handle &&
-          prev?.user?.email === next?.user?.email &&
-          prev?.user?.avatarPiece === next?.user?.avatarPiece &&
-          prev?.user?.avatarUrl === next?.user?.avatarUrl &&
-          prev?.user?.role === next?.user?.role
-        ) {
+        if (prev?.token === next?.token && isSameStoredUser(prev?.user, next?.user)) {
           return prev;
         }
         return next;
@@ -51,45 +102,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  // Verify stored JWT against backend PostgreSQL profile on initial load or token swap
+  // Verify stored JWT against backend PostgreSQL profile in the background on load or token swap
   useEffect(() => {
     if (!activeToken || verifiedToken === activeToken) {
       return;
     }
 
     let cancelled = false;
+    const controller = new AbortController();
 
-    apiFetch("/api/auth/me")
-      .then(async (res) => {
-        const data = await res.json().catch(() => null);
-        if (cancelled) return;
+    fetchCurrentUserProfile(controller.signal).then((result) => {
+      if (cancelled) return;
 
-        if (res.ok && data?.success && data.user) {
-          const freshUser = data.user as StoredUser;
-          saveAuthSession(activeToken, freshUser);
-          setSession({ token: activeToken, user: freshUser });
-          setVerifiedToken(activeToken);
-          return;
+      if (result.status === "ok") {
+        const current = sessionRef.current;
+        if (current?.token !== activeToken || !isSameStoredUser(current.user, result.user)) {
+          saveAuthSession(activeToken, result.user);
+          setSession({ token: activeToken, user: result.user });
         }
-
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
-          clearAuthSession();
-          queryClient.clear();
-          setSession(null);
-          setVerifiedToken(null);
-          return;
-        }
-
         setVerifiedToken(activeToken);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setVerifiedToken(activeToken);
-        }
-      });
+        return;
+      }
+
+      if (result.status === "unauthorized") {
+        clearAuthSession();
+        queryClient.clear();
+        setSession(null);
+        setVerifiedToken(null);
+        return;
+      }
+
+      setVerifiedToken(activeToken);
+    });
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [activeToken, verifiedToken]);
 
@@ -115,29 +163,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return null;
     }
 
-    try {
-      const res = await apiFetch("/api/auth/me");
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.success && data.user) {
-        const freshUser = data.user as StoredUser;
-        saveAuthSession(current.token, freshUser);
-        setSession({ token: current.token, user: freshUser });
-        setVerifiedToken(current.token);
-        return freshUser;
+    const result = await fetchCurrentUserProfile();
+    if (result.status === "ok") {
+      if (!isSameStoredUser(current.user, result.user)) {
+        saveAuthSession(current.token, result.user);
+        setSession({ token: current.token, user: result.user });
       }
-
-      if (res.status === 401 || res.status === 403 || res.status === 404) {
-        clearAuthSession();
-        queryClient.clear();
-        setSession(null);
-        setVerifiedToken(null);
-        return null;
-      }
-
-      return current.user;
-    } catch {
-      return current.user;
+      setVerifiedToken(current.token);
+      return result.user;
     }
+
+    if (result.status === "unauthorized") {
+      clearAuthSession();
+      queryClient.clear();
+      setSession(null);
+      setVerifiedToken(null);
+      return null;
+    }
+
+    return current.user;
   }, []);
 
   const value = useMemo<AuthContextValue>(
