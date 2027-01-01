@@ -110,6 +110,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ? "tournaments"
     : currentPath.startsWith("/leagues")
     ? "leagues"
+    : currentPath.startsWith("/leaderboard")
+    ? "leaderboard"
     : currentPath.startsWith("/explorer")
     ? "explorer"
     : currentPath.startsWith("/bots")

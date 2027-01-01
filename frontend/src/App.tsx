@@ -21,6 +21,7 @@ import PlayBoardPage from "./Pages/PlayBoard";
 import BotsPage from "./Pages/Bots";
 import Tournaments from "./Pages/Tournaments";
 import LeaguesPage from "./Pages/Leagues";
+import LeaderboardPage from "./Pages/Leaderboard";
 import ProfilePage from "./Pages/Profile";
 import InboxPage from "./Pages/Inbox";
 import FriendsPage from "./Pages/Friends";
@@ -79,7 +80,7 @@ function App() {
               <Route path="/players/:handle" element={<ProfilePage />} />
               <Route path="/tournaments" element={<Tournaments />} />
               <Route path="/leagues" element={<LeaguesPage />} />
-              <Route path="/leaderboard" element={<Dashboard />} />
+              <Route path="/leaderboard" element={<LeaderboardPage />} />
               <Route path="/messages" element={<MessagesPage />} />
               <Route path="/friends" element={<FriendsPage />} />
               <Route path="/inbox" element={<InboxPage />} />

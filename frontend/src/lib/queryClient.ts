@@ -26,6 +26,12 @@ export const queryKeys = {
   myLeague: (userId: string) => ["myLeague", userId] as const,
   leagueDivisions: () => ["leagueDivisions"] as const,
   leagueTierStandings: (tierId: string) => ["leagueTierStandings", tierId] as const,
+  leaderboard: (
+    userId: string,
+    category: string,
+    search: string,
+    page: number
+  ) => ["leaderboard", userId, category, search, page] as const,
   activePvpGame: (userId: string) => ["activePvpGame", userId] as const,
   livePvpGame: (gameId: string) => ["livePvpGame", gameId] as const,
   gameDetail: (gameId: string) => ["gameDetail", gameId] as const,
